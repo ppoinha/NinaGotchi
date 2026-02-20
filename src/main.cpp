@@ -46,7 +46,7 @@ unsigned long animEndTime = 0;
 unsigned long feedingStartTime = 0; 
 String currentLearningValue = "A";
 
-bool isPetting = false, isDizzy = false, isFeeding = false, isSleeping = false;
+bool isPetting = false, isDizzy = false, isFeeding = false, isSleeping = false, isHungry = false;
 int currentMood = 0, cookieX = 0;
 float breathScale = 1.0, breathDir = 0.003;
 
@@ -99,6 +99,136 @@ void generateRandomValue() {
   audio_play(path.c_str());
 }
 
+// --- PARTICLE SYSTEM ---
+#define MAX_PARTICLES 15
+struct Particle {
+  float x, y;
+  float vx, vy;
+  int life;
+  int maxLife;
+  uint16_t color;
+  int type; // 0: heart, 1: sweat, 2: star
+  bool active;
+};
+Particle particles[MAX_PARTICLES];
+
+void spawnParticle(float x, float y, int type, uint16_t color) {
+  for (int i = 0; i < MAX_PARTICLES; i++) {
+    if (!particles[i].active) {
+      particles[i].x = x;
+      particles[i].y = y;
+      particles[i].type = type;
+      particles[i].color = color;
+      particles[i].active = true;
+      if (type == 0) { // Heart
+        particles[i].vx = (random(-10, 10) / 10.0);
+        particles[i].vy = (random(-20, -5) / 10.0);
+        particles[i].maxLife = random(30, 60);
+      } else if (type == 1) { // Sweat
+        particles[i].vx = 0;
+        particles[i].vy = (random(5, 15) / 10.0);
+        particles[i].maxLife = random(20, 40);
+      } else if (type == 2) { // Zzz
+        particles[i].vx = (random(5, 15) / 10.0);
+        particles[i].vy = (random(-15, -5) / 10.0);
+        particles[i].maxLife = random(40, 80);
+      }
+      particles[i].life = particles[i].maxLife;
+      break;
+    }
+  }
+}
+
+void updateAndDrawParticles(TFT_eSprite &sp) {
+  for (int i = 0; i < MAX_PARTICLES; i++) {
+    if (particles[i].active) {
+      particles[i].x += particles[i].vx;
+      particles[i].y += particles[i].vy;
+      particles[i].life--;
+      
+      if (particles[i].life <= 0) {
+        particles[i].active = false;
+        continue;
+      }
+      
+      float fade = (float)particles[i].life / particles[i].maxLife;
+      int size = max(1, (int)(5 * fade));
+      
+      if (particles[i].type == 0) {
+        drawHeart(sp, particles[i].x, particles[i].y, size * 2, particles[i].color);
+      } else if (particles[i].type == 1) {
+        sp.fillSmoothCircle(particles[i].x, particles[i].y, size, TFT_CYAN);
+        sp.fillTriangle(particles[i].x - size, particles[i].y, particles[i].x + size, particles[i].y, particles[i].x, particles[i].y - size * 2, TFT_CYAN);
+      } else if (particles[i].type == 2) {
+        sp.setTextColor(TFT_WHITE);
+        sp.setTextSize(size > 2 ? 2 : 1);
+        sp.drawString("Z", particles[i].x, particles[i].y);
+      }
+    }
+  }
+}
+
+void drawEye(TFT_eSprite &sp, int x, int y, int w, int h, uint16_t color, bool blink, int lookX, int lookY, float eyelidTop, float eyelidBottom) {
+  if (blink) {
+    sp.drawFastHLine(x - w, y, w * 2, color);
+    sp.drawFastHLine(x - w, y + 1, w * 2, color);
+    return;
+  }
+  
+  // Base eye
+  sp.fillSmoothRoundRect(x - w, y - h, w * 2, h * 2, w, color);
+  
+  // Pupil
+  int pw = w * 0.6;
+  int ph = h * 0.6;
+  sp.fillSmoothRoundRect(x - pw + lookX, y - ph + lookY, pw * 2, ph * 2, pw, TFT_BLACK);
+  
+  // Gloss / Highlight
+  sp.fillSmoothCircle(x - pw/2 + lookX, y - ph/2 + lookY, pw * 0.4, TFT_WHITE);
+  sp.fillSmoothCircle(x + pw/2 + lookX, y + ph/2 + lookY, pw * 0.15, TFT_WHITE);
+  
+  // Eyelids (masking)
+  if (eyelidTop > 0) {
+    sp.fillRect(x - w - 2, y - h - 2, w * 2 + 4, h * 2 * eyelidTop + 2, TFT_BLACK);
+  }
+  if (eyelidBottom > 0) {
+    sp.fillRect(x - w - 2, y + h - (h * 2 * eyelidBottom), w * 2 + 4, h * 2 * eyelidBottom + 2, TFT_BLACK);
+  }
+}
+
+void drawMouth(TFT_eSprite &sp, int x, int y, int w, int h, uint16_t color, int type) {
+  if (type == 0) { // Smile (Thicker, nicer arc)
+    sp.drawSmoothArc(x, y - h/2, w, w - 4, 90, 270, color, TFT_BLACK);
+  } else if (type == 1) { // Sad
+    sp.drawSmoothArc(x, y + h/2, w, w - 4, 270, 90, color, TFT_BLACK);
+  } else if (type == 2) { // Open / Surprised (Dark inside, little tongue)
+    sp.fillSmoothRoundRect(x - w/2, y - h/2, w, h, w/2, color);
+    sp.fillSmoothRoundRect(x - w/2 + 3, y - h/2 + 3, w - 6, h - 6, (w-6)/2, TFT_BLACK);
+    // Tongue
+    sp.fillSmoothCircle(x, y + h/2 - 4, w/2 - 2, TFT_RED);
+  } else if (type == 3) { // Flat
+    sp.fillSmoothRoundRect(x - w, y - 2, w * 2, 4, 2, color);
+  } else if (type == 4) { // Happy open (D-shape with tongue)
+    // Draw full circle for outer lip
+    sp.fillSmoothCircle(x, y, w, color);
+    // Inner dark mouth
+    sp.fillSmoothCircle(x, y, w - 3, TFT_BLACK);
+    // Tongue
+    sp.fillSmoothCircle(x - w/3, y + w/2, w/2, TFT_RED);
+    sp.fillSmoothCircle(x + w/3, y + w/2, w/2, TFT_RED);
+    // Mask top half to make it a D shape
+    sp.fillRect(x - w - 2, y - w - 2, w * 2 + 4, w + 2, TFT_BLACK);
+    // Top lip line
+    sp.fillSmoothRoundRect(x - w, y - 2, w * 2, 4, 2, color);
+  }
+}
+
+void drawBlush(TFT_eSprite &sp, int x, int y, int w, int h, uint16_t color) {
+  for (int i = 0; i < w; i+=2) {
+    sp.drawSmoothArc(x, y, i, i-1, 0, 360, color, TFT_BLACK);
+  }
+}
+
 void drawFace(float scale, bool smallMode) {
   faceSprite.fillSprite(TFT_BLACK);
   int cx = SPRITE_W / 2; int cy = SPRITE_H / 2;
@@ -110,63 +240,68 @@ void drawFace(float scale, bool smallMode) {
   bool dizzyActive = (millis() < animEndTime && isDizzy);
   
   float subAnim = (float)(millis() % 2000) / 2000.0;
-  bool blinkState = (millis() % 3000 < 200);
+  bool blinkState = (millis() % 4000 < 150); // Slower blink rate, faster blink duration
 
   uint16_t moodColor = COLOR_PINK;
   if (isSleeping) moodColor = COLOR_MIDNIGHT;
   else if (pettingActive) moodColor = TFT_MAGENTA;
   else if (dizzyActive) moodColor = TFT_WHITE;
   else if (isFeeding) moodColor = COLOR_ORANGE; 
+  else if (isHungry) moodColor = TFT_RED;
   else {
     uint16_t palette[] = {COLOR_PINK, TFT_YELLOW, COLOR_PURPLE, COLOR_ORANGE, TFT_CYAN, COLOR_LEAF, TFT_RED, COLOR_SKY, TFT_WHITE, COLOR_BROWN, 0xFC18, 0xFD20, 0x780F, 0x07E0, 0x5DFF, 0xFC18, 0xFFFF, 0x9300, 0xFC18, 0x780F};
     moodColor = palette[currentMood % 20];
   }
 
+  // Face outline (breathing scale applied)
   faceSprite.drawSmoothArc(drawX, drawY, 100*finalScale, 96*finalScale, 0, 360, moodColor, TFT_BLACK);
 
   int eyeSp = 45 * finalScale;
   int eyeY = drawY - (10 * finalScale);
-  int mouthY = drawY + (40 * finalScale);
+  int mouthY = drawY + (35 * finalScale);
+  
+  int lookX = 0, lookY = 0;
+  float eyelidTop = 0.0, eyelidBottom = 0.0;
+  int mouthType = 0;
+  int mouthW = 15 * finalScale;
+  int mouthH = 15 * finalScale;
+  
+  // Idle looking around
+  if (!isSleeping && !pettingActive && !dizzyActive && !isFeeding) {
+    if (millis() % 5000 < 1000) lookX = -5 * finalScale;
+    else if (millis() % 7000 < 1000) lookX = 5 * finalScale;
+    if (millis() % 6000 < 1000) lookY = -5 * finalScale;
+  }
 
   if (isSleeping) {
-    faceSprite.drawSmoothArc(drawX - eyeSp, eyeY, 15*finalScale, 12*finalScale, 100, 260, moodColor, TFT_BLACK);
-    faceSprite.drawSmoothArc(drawX + eyeSp, eyeY, 15*finalScale, 12*finalScale, 100, 260, moodColor, TFT_BLACK);
-    faceSprite.fillSmoothCircle(drawX + 60, drawY - 60, 15, TFT_YELLOW);
-    faceSprite.fillSmoothCircle(drawX + 53, drawY - 60, 12, TFT_BLACK);
-    if ((millis() / 400) % 2 == 0) faceSprite.fillSmoothCircle(drawX - 70, drawY - 50, 2, TFT_WHITE);
-    for (int i = 0; i < 3; i++) {
-      float zOffset = (float)((millis() + (i * 800)) % 2400) / 2400.0; 
-      int zPosX = drawX + 30 + (zOffset * 40); int zPosY = drawY - 20 - (zOffset * 60);
-      int zSize = 3 - (zOffset * 2);
-      if (zSize > 0) { faceSprite.setTextSize(zSize); faceSprite.setTextColor(TFT_WHITE); faceSprite.drawString("Z", zPosX, zPosY); }
-    }
-    faceSprite.drawSmoothArc(drawX, mouthY, 8 * finalScale, 6 * finalScale, 0, 360, moodColor, TFT_BLACK);
+    blinkState = true; // Eyes closed
+    mouthType = 2; // Open O
+    mouthW = 8 * finalScale; mouthH = 8 * finalScale;
+    if (random(100) < 5) spawnParticle(drawX + 40, drawY - 40, 2, TFT_WHITE); // Zzz
   } else if (pettingActive) {
-    float hPulse = 1.0 + (sin(millis()*0.01)*0.1);
-    drawHeart(faceSprite, drawX - eyeSp, eyeY, 14*hPulse*finalScale, moodColor);
-    drawHeart(faceSprite, drawX + eyeSp, eyeY, 14*hPulse*finalScale, moodColor);
-    faceSprite.fillSmoothCircle(drawX, mouthY, 20 * finalScale, moodColor);
-    faceSprite.fillRect(drawX - 30, mouthY - 20, 60, 20, TFT_BLACK);
+    eyelidBottom = 0.3; // Happy eyes
+    mouthType = 4; // Happy open
+    mouthW = 20 * finalScale; mouthH = 20 * finalScale;
+    drawBlush(faceSprite, drawX - eyeSp, eyeY + 15 * finalScale, 12 * finalScale, 8 * finalScale, TFT_RED);
+    drawBlush(faceSprite, drawX + eyeSp, eyeY + 15 * finalScale, 12 * finalScale, 8 * finalScale, TFT_RED);
+    if (random(100) < 20) spawnParticle(drawX + random(-40, 40), drawY + random(-40, 40), 0, moodColor); // Hearts
   } else if (dizzyActive) {
-    // --- DIZZY ANIMATION (SHAKE BUTTON) ---
-    int dOffset = sin(millis()*0.02)*5;
-    faceSprite.drawCircle(drawX - eyeSp, eyeY + dOffset, 10*finalScale, moodColor);
-    faceSprite.drawCircle(drawX + eyeSp, eyeY - dOffset, 10*finalScale, moodColor);
-    faceSprite.drawSmoothArc(drawX, mouthY, 15*finalScale, 13*finalScale, 0, 360, moodColor, TFT_BLACK);
+    lookX = sin(millis() * 0.01) * 10 * finalScale;
+    lookY = cos(millis() * 0.01) * 10 * finalScale;
+    eyelidTop = 0.2; eyelidBottom = 0.2;
+    mouthType = 2; // Open O
+    mouthW = 12 * finalScale; mouthH = 18 * finalScale;
+    if (random(100) < 15) spawnParticle(drawX - 60 + random(0, 120), drawY - 60, 1, TFT_CYAN); // Sweat
     
-    // --- FLOATING "AGH" ANIMATION ---
-    float progress = (float)(animEndTime - millis()) / 3000.0; // 1.0 to 0.0
-    int floatY = mouthY - map((int)(progress * 100), 0, 100, 80, 20); // Move up
-    int tSize = (progress > 0.5) ? 2 : 1; // Get smaller half-way
+    // Floating "Agh"
+    float progress = (float)(animEndTime - millis()) / 3000.0;
+    int floatY = mouthY - map((int)(progress * 100), 0, 100, 80, 20);
     uint16_t fadeCol = (progress > 0.6) ? TFT_WHITE : (progress > 0.3 ? TFT_SILVER : TFT_DARKGREY);
-    
-    faceSprite.setTextColor(fadeCol);
-    faceSprite.setTextSize(tSize);
-    faceSprite.setTextDatum(MC_DATUM);
-    faceSprite.drawString("Aghhhh !!!", drawX + dOffset, floatY);
+    faceSprite.setTextColor(fadeCol); faceSprite.setTextSize(progress > 0.5 ? 2 : 1);
+    faceSprite.drawString("Aghhhh !!!", drawX, floatY);
   } else if (isFeeding) {
-    faceSprite.fillSmoothCircle(drawX - eyeSp, eyeY, 12 * finalScale, moodColor);
-    faceSprite.fillSmoothCircle(drawX + eyeSp, eyeY, 12 * finalScale, moodColor);
+    lookX = (cookieX < drawX) ? -10 * finalScale : 0;
+    lookY = 5 * finalScale;
     
     if (cookieX < drawX + 10) {
       float distToMouth = abs(drawX - cookieX);
@@ -176,105 +311,56 @@ void drawFace(float scale, bool smallMode) {
         faceSprite.fillCircle(cookieX-2, mouthY-2, 2, COLOR_CHIP);
         faceSprite.fillCircle(cookieX+2, mouthY+2, 2, COLOR_CHIP);
       }
-      int mouthOpen = 8 + (sin(millis() * 0.015) * 6);
-      faceSprite.drawSmoothArc(drawX, mouthY, mouthOpen, mouthOpen - 3, 0, 360, moodColor, TFT_BLACK);
+      mouthType = 2; // Open O
+      mouthW = 10 + (sin(millis() * 0.015) * 6); mouthH = mouthW;
       cookieX += 3; 
     } else {
-      faceSprite.drawSmoothArc(drawX, mouthY, 12, 9, 180, 360, moodColor, TFT_BLACK);
-      faceSprite.setTextColor(TFT_WHITE);
-      faceSprite.setTextSize(2);
+      eyelidBottom = 0.3; // Happy
+      mouthType = 4; // Happy open
+      faceSprite.setTextColor(TFT_WHITE); faceSprite.setTextSize(2);
       faceSprite.drawString("Yumm !", drawX + 45, mouthY - 25);
-      if (millis() - feedingStartTime > 5000) isFeeding = false; 
+      if (millis() - feedingStartTime > 5000 && !audio_is_playing()) isFeeding = false; 
     }
+  } else if (isHungry) {
+    eyelidTop = 0.3; // Sad/tired eyes
+    mouthType = 1; // Sad mouth
+    mouthW = 12 * finalScale; mouthH = 10 * finalScale;
+    
+    // Floating "Hungry" text
+    float floatOffset = sin(millis() * 0.005) * 5;
+    faceSprite.setTextColor(TFT_WHITE); faceSprite.setTextSize(2);
+    faceSprite.setTextDatum(MC_DATUM);
+    faceSprite.drawString("Hungry...", drawX, drawY - 60 + floatOffset);
   } else {
+    // Mood specific overrides
     switch(currentMood) {
-      case 1: 
-        {
-          for(int i=0; i<360; i+=45) {
-            int rot = millis()/20;
-            faceSprite.drawFastVLine(drawX + cos((i+rot)*0.017)*75, drawY + sin((i+rot)*0.017)*75, 12, TFT_YELLOW);
-          }
-          if(!blinkState) { faceSprite.fillSmoothCircle(drawX-eyeSp, eyeY, 12, moodColor); faceSprite.fillSmoothCircle(drawX+eyeSp, eyeY, 12, moodColor); }
-          faceSprite.fillSmoothCircle(drawX, mouthY, 20 * finalScale, moodColor);
-          faceSprite.fillRect(drawX - 25, mouthY - 20, 50, 20, TFT_BLACK);
-        }
-        break;
-      case 2: 
-        {
-          int twitch = sin(millis()*0.03)*5;
-          faceSprite.fillTriangle(drawX-60, drawY-80, drawX-30, drawY-100, drawX-10, drawY-80, moodColor);
-          faceSprite.fillTriangle(drawX+60, drawY-80, drawX+30, drawY-100, drawX+10, drawY-80, moodColor);
-          faceSprite.drawLine(drawX-20, drawY, drawX-50+twitch, drawY-10, moodColor);
-          faceSprite.drawLine(drawX+20, drawY, drawX+50-twitch, drawY-10, moodColor);
-          faceSprite.fillSmoothCircle(drawX-eyeSp, eyeY, 10, moodColor); faceSprite.fillSmoothCircle(drawX+eyeSp, eyeY, 10, moodColor);
-          faceSprite.drawSmoothArc(drawX-8, mouthY, 10, 8, 100, 260, moodColor, TFT_BLACK);
-          faceSprite.drawSmoothArc(drawX+8, mouthY, 10, 8, 100, 260, moodColor, TFT_BLACK);
-        }
-        break;
-      case 3: 
-        {
-          faceSprite.fillSmoothCircle(drawX, drawY-85, 20, TFT_LIGHTGREY);
-          for(int i=0; i<3; i++) {
-            int rx = drawX - 20 + (i*20);
-            int ry = drawY - 60 + ((millis() + i*500) % 40);
-            faceSprite.fillCircle(rx, ry, 2, COLOR_SKY);
-          }
-          faceSprite.drawSmoothArc(drawX-eyeSp, eyeY, 12, 10, 100, 260, moodColor, TFT_BLACK);
-          faceSprite.drawSmoothArc(drawX, mouthY+10, 15, 13, 100, 260, moodColor, TFT_BLACK);
-        }
-        break;
-      case 4: 
-        {
-          int v = random(-2, 3);
-          faceSprite.drawLine(drawX-eyeSp-10, eyeY-15+v, drawX-eyeSp+10, eyeY-5+v, moodColor);
-          faceSprite.drawLine(drawX+eyeSp+10, eyeY-15+v, drawX+eyeSp-10, eyeY-5+v, moodColor);
-          faceSprite.fillSmoothCircle(drawX-eyeSp, eyeY+v, 10, moodColor);
-          faceSprite.fillSmoothCircle(drawX+eyeSp, eyeY+v, 10, moodColor);
-          faceSprite.drawFastHLine(drawX-15+v, mouthY, 30, moodColor);
-        }
-        break;
-      case 6: 
-        {
-          faceSprite.fillSmoothCircle(drawX-eyeSp, eyeY, 12, moodColor);
-          if (subAnim < 0.5) faceSprite.fillSmoothCircle(drawX+eyeSp, eyeY, 12, moodColor);
-          else faceSprite.drawFastHLine(drawX+eyeSp-10, eyeY, 20, moodColor);
-          faceSprite.drawSmoothArc(drawX+5, mouthY, 15, 13, 180, 280, moodColor, TFT_BLACK);
-        }
-        break;
-      case 11: 
-        {
-          faceSprite.fillSmoothCircle(drawX-eyeSp, eyeY, 10, moodColor); faceSprite.fillSmoothCircle(drawX+eyeSp, eyeY, 10, moodColor);
-          faceSprite.fillSmoothCircle(drawX+70, drawY-40+((millis()/10)%30), 4, COLOR_SKY);
-          faceSprite.drawCircle(drawX, mouthY, 6, moodColor);
-        }
-        break;
-      default: 
-        {
-          faceSprite.fillSmoothCircle(drawX-eyeSp, eyeY, 15*finalScale, moodColor);
-          faceSprite.fillSmoothCircle(drawX+eyeSp, eyeY, 15*finalScale, moodColor);
-          float smile = sin(millis()*0.002);
-          if (smile > 0) {
-            faceSprite.fillSmoothCircle(drawX, mouthY, 15 * finalScale * smile, moodColor);
-            faceSprite.fillRect(drawX - 25, mouthY - 18, 50, 18, TFT_BLACK);
-          } else {
-            faceSprite.drawFastHLine(drawX-15, mouthY, 30, moodColor);
-          }
-        }
-        break;
-    }
-    if(currentMood > 6 && currentMood != 11) {
-       int mSize = 10 + sin(millis()*0.005)*8;
-       faceSprite.fillSmoothCircle(drawX, mouthY, mSize * finalScale, moodColor);
-       faceSprite.fillRect(drawX - 25, mouthY - 18, 50, 18, TFT_BLACK);
+      case 0: eyelidBottom = 0.2; mouthType = 4; mouthW = 16 * finalScale; break; // Happy startup
+      case 1: eyelidTop = 0.4; mouthType = 3; break; // Angry/Serious
+      case 2: eyelidBottom = 0.3; mouthType = 1; break; // Sad
+      case 3: lookY = -10 * finalScale; mouthType = 2; mouthW = 10; mouthH = 15; break; // Surprised/Looking up
+      case 4: blinkState = (millis() % 500 < 250); mouthType = 3; break; // Glitchy/Fast blink
+      default: mouthType = 0; break; // Normal smile
     }
   }
+
+  // Draw Eyes
+  int eyeW = 12 * finalScale;
+  int eyeH = 16 * finalScale;
+  drawEye(faceSprite, drawX - eyeSp, eyeY, eyeW, eyeH, moodColor, blinkState, lookX, lookY, eyelidTop, eyelidBottom);
+  drawEye(faceSprite, drawX + eyeSp, eyeY, eyeW, eyeH, moodColor, blinkState, lookX, lookY, eyelidTop, eyelidBottom);
+  
+  // Draw Mouth
+  drawMouth(faceSprite, drawX, mouthY, mouthW, mouthH, moodColor, mouthType);
+
+  // Update and draw particles
+  updateAndDrawParticles(faceSprite);
 
   if (smallMode) {
     faceSprite.setTextColor(TFT_WHITE, TFT_BLACK); faceSprite.setTextDatum(MC_DATUM);
     faceSprite.setTextSize(4); faceSprite.drawString(currentLearningValue, 150, cy, 4); 
   }
 
-  int shake = (dizzyActive && !isSleeping) ? random(-6, 6) : 0;
+  int shake = (dizzyActive && !isSleeping) ? random(-4, 4) : 0;
   faceSprite.pushSprite(75 + shake, (SCREEN_HEIGHT - SPRITE_H) / 2);
 }
 
@@ -321,6 +407,7 @@ void loop() {
       else if (ty < 120) { 
         if(!isFeeding) { 
           isFeeding = true; 
+          isHungry = false; // Reset hungry state when fed
           cookieX = 0; 
           feedingStartTime = now; 
           if (!wasFeeding) audio_play("/yumtasty.mp3");
@@ -351,10 +438,13 @@ void loop() {
   }
 
   if (now > animEndTime) {
-    isPetting = false;
-    isDizzy = false;
-    wasPetting = false;
-    wasDizzy = false;
+    // Only end the animation if the audio has finished playing
+    if (!audio_is_playing()) {
+      isPetting = false;
+      isDizzy = false;
+      wasPetting = false;
+      wasDizzy = false;
+    }
   }
 
   if (!isFeeding) {
@@ -366,10 +456,18 @@ void loop() {
     tft.fillRect(61, 0, 259, 240, TFT_BLACK); 
   }
 
-  if (!isSleeping && currentAppMode == PET_MODE && (now - lastMoodChange > MOOD_INTERVAL)) {
-    currentMood = random(0, 20); 
+  // Only change mood if no animation is active and no audio is playing
+  if (!isSleeping && currentAppMode == PET_MODE && !isPetting && !isDizzy && !isFeeding && !audio_is_playing() && (now - lastMoodChange > MOOD_INTERVAL)) {
+    if (!isHungry) {
+      // 10% chance to become hungry instead of a normal mood change
+      if (random(0, 100) < 10) {
+        isHungry = true;
+      } else {
+        currentMood = random(0, 20); 
+      }
+    }
     lastMoodChange = now;
-    if (currentMood == 3 && lastMoodForSound != 3) {
+    if (currentMood == 3 && lastMoodForSound != 3 && !isHungry) {
       audio_play("/onorain.mp3");
     }
     lastMoodForSound = currentMood;
