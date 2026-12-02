@@ -460,12 +460,14 @@ void setup() {
   touch.begin(touchSPI);
   touch.setRotation(1);
 
-  audio_begin();
-  audio_play_once("/henina.mp3");
-
+  // Reserve the large graphics buffers before the audio task and its strings
+  // fragment the heap; both strips and the pet cache need contiguous blocks.
   LittleFS.begin(false);
   renderer.begin(&tft);
   anim.begin(millis());
+
+  audio_begin();
+  audio_play_once("/henina.mp3");
 
   drawSidebar(0);
 
