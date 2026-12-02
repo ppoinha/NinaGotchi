@@ -115,6 +115,10 @@ bool PetRenderer::decode(PetExpression e) {
   f.read(buf, size);
   f.close();
 
+  // Start from the transparency key so a shorter/corrupt frame cannot leave
+  // stale pixels below the decoded rows.
+  for (int i = 0; i < PET_W * PET_H; i++) cache_[i] = 0xF81F;
+
   s_cache = cache_;
   s_cacheW = PET_W;
   bool ok = false;

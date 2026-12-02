@@ -3,7 +3,9 @@
 #include <math.h>
 
 void AnimationManager::begin(uint32_t now) {
-  nextBlink_ = now + random(2500, 6000);
+  // Blinking costs one PNG decode when it starts and another when the base
+  // expression returns, so keep it occasional rather than constant.
+  nextBlink_ = now + random(4500, 8000);
   blinkUntil_ = 0;
 }
 
@@ -11,13 +13,13 @@ PetExpression AnimationManager::expression(uint32_t now, PetExpression base,
                                            bool allowBlink) {
   if (!allowBlink) {
     blinkUntil_ = 0;
-    if (nextBlink_ < now) nextBlink_ = now + random(2000, 4500);
+    if (nextBlink_ < now) nextBlink_ = now + random(3000, 6000);
     return base;
   }
 
   if (now >= nextBlink_) {
     blinkUntil_ = now + 120;
-    nextBlink_ = now + random(2600, 6500);
+    nextBlink_ = now + random(4500, 8000);
   }
   return blinking(now) ? PetExpression::Blink : base;
 }

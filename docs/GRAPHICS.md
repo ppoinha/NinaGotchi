@@ -144,7 +144,7 @@ Improvements over the original procedural version:
 - `motion(now, kind)` returns a small `dx/dy` for idle breathing, sleeping,
   happy bounce, shaking and chewing;
 - `expression(now, base, allowBlink)` returns `Blink` for ~120 ms at random
-  2.6-6.5 s intervals, unless a one-shot reaction owns the face.
+  4.5-8 s intervals, unless a one-shot reaction owns the face.
 
 `src/main.cpp` decides the base expression from gameplay state:
 
@@ -187,8 +187,10 @@ If a particular board is slower than expected:
 4. keep the two-strip layout - do **not** replace it with a full framebuffer.
 
 Blink and expression changes cost one PNG decode (~15 KB each) on the frame they
-occur.  That is intentional: keeping every frame decoded would not fit without
-PSRAM.
+occur (a blink costs two: one into the blink frame, one back to the base pose).
+That is intentional: keeping every frame decoded would require several hundred
+kilobytes and would not fit without PSRAM.  Blink is scheduled every 4.5-8 s to
+keep those hitches rare.
 
 ## Verification checklist
 
