@@ -43,6 +43,7 @@ const uint32_t MOOD_INTERVAL = 10000;       // rotate the pet's idle expression
 const uint32_t VALUE_INTERVAL = 3000;       // learning mode flashcard cadence
 const uint32_t BACKGROUND_INTERVAL = 12000;
 const uint32_t FRAME_MS = 50;               // 20 FPS preferred target
+const int LEARNING_PET_SHIFT = -40;         // scene px lean in Learning Mode
 
 uint32_t lastTouchTime = 0;
 uint32_t lastMoodChange = 0;
@@ -85,6 +86,14 @@ PetExpression moodExpression(int mood) {
       PetExpression::Thinking,   PetExpression::Cool,
   };
   return kMoods[mood % 20];
+}
+
+// Scene X of the pet's centre, including the Learning Mode lean.  Effects and
+// the feeding cookie use this so they stay attached to the pet when it moves.
+int petCenterX() {
+  int x = PetRenderer::PET_X + PetRenderer::PET_W / 2;
+  if (currentAppMode == LEARNING_MODE && !isSleeping) x += LEARNING_PET_SHIFT;
+  return x;
 }
 
 // --- SIDEBAR DRAWING -------------------------------------------------------
@@ -273,7 +282,7 @@ void generateRandomValue() {
 void updateFeeding(uint32_t now) {
   if (!isFeeding) return;
   const uint32_t elapsed = now - feedingStartTime;
-  const int mouthX = PetRenderer::PET_X + PetRenderer::PET_W / 2;
+  const int mouthX = petCenterX();
 
   if (elapsed < 900) {
     cookieX = 6 + (int)((mouthX - 6) * (elapsed / 900.0f));
@@ -290,7 +299,7 @@ void updateFeeding(uint32_t now) {
 void drawFeeding(uint32_t now) {
   if (!isFeeding) return;
   const uint32_t elapsed = now - feedingStartTime;
-  const int mouthX = PetRenderer::PET_X + PetRenderer::PET_W / 2;
+  const int mouthX = petCenterX();
   const int mouthY = 138;
 
   if (elapsed < 1700) {
@@ -550,9 +559,10 @@ void loop() {
   MotionOffset offset = anim.motion(now, motion);
 
   // Learning mode moves the pet left so the flashcard owns the right column.
-  // 40 px is the most the 176 px canvas can shift before its own left edge
-  // reaches the scene boundary (the blitter refuses out-of-bounds draws).
-  if (currentAppMode == LEARNING_MODE && !isSleeping) offset.dx -= 40;
+  // The pet art has a transparent margin, and the blitter clips horizontally,
+  // so the idle sway can safely cross the scene edge by a pixel or two.
+  if (currentAppMode == LEARNING_MODE && !isSleeping)
+    offset.dx += LEARNING_PET_SHIFT;
 
   // ---- Compose one flicker-free frame ------------------------------------
   renderer.beginFrame(now, currentBackground);
@@ -561,31 +571,27 @@ void loop() {
   const int sleepChance = min(95, (int)(4 * pk));
   const int heartChance = min(95, (int)(22 * pk));
   const int sweatChance = min(95, (int)(16 * pk));
+  const int petX = petCenterX();
   if (isSleeping) {
     if (random(0, 100) < sleepChance) {
-      spawnParticle(PetRenderer::PET_X + PetRenderer::PET_W - 26,
-                    50, 2, TFT_WHITE);
+      spawnParticle(petX + PetRenderer::PET_W / 2 - 26, 50, 2, TFT_WHITE);
     }
   } else if (isPetting) {
     if (random(0, 100) < heartChance) {
-      spawnParticle(PetRenderer::PET_X + PetRenderer::PET_W / 2 +
-                        random(-34, 35),
-                    92 + random(-26, 26), 0, C_ACCENT);
+      spawnParticle(petX + random(-34, 35), 92 + random(-26, 26), 0, C_ACCENT);
     }
   } else if (isDizzy) {
     if (random(0, 100) < sweatChance) {
-      spawnParticle(PetRenderer::PET_X + PetRenderer::PET_W / 2 +
-                        random(-52, 53),
-                    76, 1, TFT_CYAN);
+      spawnParticle(petX + random(-52, 53), 76, 1, TFT_CYAN);
     }
   }
 
   updateAndDrawParticles(pk);
 
-  if (isHungry) drawOverlayText("Hungry...", 129, 46, 2, TFT_WHITE);
+  if (isHungry) drawOverlayText("Hungry...", petX, 46, 2, TFT_WHITE);
   if (isDizzy) {
     const int rise = (int)((now - (animEndTime - 3000)) / 28);
-    drawOverlayText("Aghhhh !!!", 129, 58 - min(rise, 34), 2,
+    drawOverlayText("Aghhhh !!!", petX, 58 - min(rise, 34), 2,
                     rise < 18 ? TFT_WHITE : 0xC618);
   }
   drawFeeding(now);
