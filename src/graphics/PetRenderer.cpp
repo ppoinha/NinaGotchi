@@ -166,14 +166,18 @@ void PetRenderer::drawPet(PetExpression expression, int dx, int dy) {
 void PetRenderer::blitPet(int dx, int dy) {
   const int px = PET_X + dx;
   const int py = PET_Y + dy;
-  if (px < 0 || px + PET_W > SCENE_W || py < 0 || py + PET_H > SCENE_H) {
-    return;  // offsets are small; never let the blitter write out of bounds
-  }
+
+  // Clip instead of bailing out: the learning-mode shift plus idle sway can
+  // legitimately put the canvas a pixel or two past the scene edge, and the
+  // transparent margin means clipping is invisible.
+  const int x0 = max(0, -px);
+  const int x1 = min(PET_W, SCENE_W - px);
+  if (x0 >= x1) return;
 
   for (int s = 0; s < STRIPS; s++) {
     const int top = s * STRIP_H;
-    const int y0 = (py > top) ? py : top;
-    const int y1 = ((py + PET_H) < (top + STRIP_H)) ? (py + PET_H) : (top + STRIP_H);
+    const int y0 = max(py, max(top, 0));
+    const int y1 = min(py + PET_H, min(top + STRIP_H, SCENE_H));
     if (y1 <= y0) continue;
 
     // Shadow first, so it sits under the feet but over the background.  It
@@ -193,9 +197,9 @@ void PetRenderer::blitPet(int dx, int dy) {
     if (!dst) continue;
 
     for (int sy = y0; sy < y1; sy++) {
-      const uint16_t* src = &cache_[(sy - py) * PET_W];
-      uint16_t* row = &dst[(sy - top) * SCENE_W + px];
-      for (int x = 0; x < PET_W; x++) {
+      const uint16_t* src = &cache_[(sy - py) * PET_W + x0];
+      uint16_t* row = &dst[(sy - top) * SCENE_W + px + x0];
+      for (int x = 0; x < x1 - x0; x++) {
         const uint16_t p = src[x];
         if (p == key_) continue;
         row[x] = (uint16_t)((p << 8) | (p >> 8));
