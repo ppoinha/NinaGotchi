@@ -1,0 +1,84 @@
+#pragma once
+
+#include <Arduino.h>
+#include <TFT_eSPI.h>
+
+#include "PetExpressions.h"
+
+// Draws the animated playfield into two off-screen strips and pushes each strip
+// atomically.  This is the CYD-friendly version of a compositing band: a
+// 259x240 RGB565 framebuffer would be one 124,800-byte allocation, which is
+// above the ESP32's usual largest free block.  Two 259x120 strips are ~62 KB
+// each and fit comfortably without PSRAM.
+//
+// Sprites live in LittleFS (data/pet/*.png), are decoded on demand with PNGdec,
+// cached as one RGB565 frame, and composited into the strips with the magenta
+// key (0xF81F).  If the sprites or an allocation are unavailable the renderer
+// degrades to direct panel drawing instead of going blank.
+class PetRenderer {
+ public:
+  static constexpr int SCENE_X = 61;   // right of the 60 px sidebar
+  static constexpr int SCENE_Y = 0;
+  static constexpr int SCENE_W = 259;
+  static constexpr int SCENE_H = 240;
+  static constexpr int STRIPS = 2;
+  static constexpr int STRIP_H = SCENE_H / STRIPS;
+  static constexpr int PET_W = 176;    // must match tools/prep_pet_sprites.py
+  static constexpr int PET_H = 216;
+  static constexpr int PET_X = (SCENE_W - PET_W) / 2;
+  static constexpr int PET_Y = SCENE_H - PET_H - 2;
+
+  bool begin(TFT_eSPI* tft);
+
+  // Paint the background for one frame (clears both strips first).
+  void beginFrame(uint32_t now, int backgroundIndex);
+
+  // Composite the pet and its contact shadow at a small animation offset.
+  void drawPet(PetExpression expression, int dx, int dy);
+
+  // Push both finished strips to the panel.
+  void endFrame();
+
+  bool ready() const { return ready_; }
+  bool spritesReady() const { return assetsReady_; }
+  bool stripped() const { return stripsOk_; }
+
+  // Drawing helpers in SCENE coordinates (0,0 = top-left of the playfield).
+  int sceneX() const { return stripsOk_ ? 0 : SCENE_X; }
+
+  void fillCircle(int x, int y, int r, uint16_t color);
+  void fillSmoothCircle(int x, int y, int r, uint16_t color);
+  void fillRect(int x, int y, int w, int h, uint16_t color);
+  void fillRoundRect(int x, int y, int w, int h, int radius, uint16_t color);
+  void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3,
+                    uint16_t color);
+  void drawFastHLine(int x, int y, int w, uint16_t color);
+  void drawHeart(int x, int y, int size, uint16_t color);
+  void drawText(const char* text, int x, int y, uint8_t size, uint16_t color,
+                uint8_t font = 1);
+
+  // Serial diagnostics: heap, allocation result, decode and frame timings.
+  void logStatus() const;
+  uint32_t lastFrameMs() const { return lastFrameMs_; }
+
+ private:
+  bool decode(PetExpression e);
+  void blitPet(int dx, int dy);
+  void blitPetDirect(int dx, int dy);
+  void drawFallbackPet(int dx, int dy);
+
+  TFT_eSPI* tft_ = nullptr;
+  TFT_eSprite* strips_[STRIPS] = {nullptr, nullptr};
+  bool stripsOk_ = false;
+  bool ready_ = false;
+  bool assetsReady_ = false;
+
+  uint16_t* cache_ = nullptr;       // one decoded frame, PET_W * PET_H
+  uint16_t key_ = 0;                // magenta key, read from the decoded frame
+  PetExpression cached_ = PetExpression::Count;
+  PetExpression failedFor_ = PetExpression::Count;
+  bool cachedOk_ = false;
+
+  uint32_t lastFrameMs_ = 0;
+  uint32_t frameStartMs_ = 0;
+};

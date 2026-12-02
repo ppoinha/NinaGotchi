@@ -1,0 +1,200 @@
+# NinaGotchi graphics architecture
+
+This document describes the sprite renderer added on top of the original
+NinaGotchi gameplay.  Gameplay, audio and mood logic stay in `src/main.cpp`;
+everything visual lives behind the small interfaces in `src/graphics/`.
+
+## Hardware assumptions
+
+| Item        | Value                                              |
+| ----------- | -------------------------------------------------- |
+| Board       | ESP32-2432S028R "Cheap Yellow Display"             |
+| Panel       | 240x320 ILI9341, used rotated to 320x240           |
+| Touch       | XPT2046 on a separate SPI bus                      |
+| PSRAM       | **assumed absent**                                 |
+| Display bus | HSPI, up to 55 MHz (`-DUSE_HSPI_PORT=1`)           |
+| Touch bus   | VSPI                                               |
+
+The display is driven by `TFT_eSPI`; touch by `XPT2046_Touchscreen`.  Sprites and
+the animated playfield are rendered by `TFT_eSprite` instances and pushed once
+per frame.
+
+## Why two strips instead of one framebuffer
+
+The playfield is 259x240 pixels (everything right of the 60 px sidebar).  One
+16-bit framebuffer would be:
+
+```
+259 * 240 * 2 = 124,320 bytes
+```
+
+That is larger than the ESP32's typical largest contiguous heap block
+(~110 KB), so a single allocation is unreliable.  The renderer therefore owns
+two `259x120` sprites:
+
+```
+259 * 120 * 2 = 62,160 bytes each  -> 124,320 bytes total
+```
+
+Each strip is drawn independently and pushed atomically.  The seam falls in the
+middle of the pet, but both strips are updated from the same scene graph every
+frame, so there is no visible tear.
+
+The decoded pet frame is cached separately:
+
+```
+176 * 216 * 2 = 76,032 bytes
+```
+
+Budget at runtime (no PSRAM):
+
+| Allocation                     | Bytes   |
+| ------------------------------ | ------- |
+| 2 x playfield strip           | 124,320 |
+| Decoded expression cache      |  76,032 |
+| PNG file buffer (temporary)   | ~16,000 |
+| Heap needed by the rest of the app | remainder |
+
+`PetRenderer::begin()` logs `heap`, `maxAlloc`, strip/cache/asset status at boot,
+and `loop()` logs frame time and heap every 30 s.  If an allocation fails the
+renderer degrades instead of crashing:
+
+1. cache unavailable -> a procedural fallback pet is drawn;
+2. strips unavailable -> background and pet are drawn straight to the panel;
+3. sprites missing -> the fallback pet is drawn and the serial log explains how
+   to build and upload `data/`.
+
+## Sprite pipeline
+
+Source art is `assets/moods/sticker_01.png` ... `sticker_16.png` (219x270 RGB on
+flat white).  `tools/prep_pet_sprites.py` converts them:
+
+1. flood-fill the paper-white background from the image border (keeps interior
+   eye highlights and the pale belly);
+2. remove enclosed paper-white islands in the lower quarter (the gap between the
+   legs that the feet seal off);
+3. crop to the art, scale to fit `176x216` with a 2 px bottom margin, centre;
+4. harden the alpha after downscaling, then paste onto a magenta canvas;
+5. save as an adaptive-palette PNG (128 colours, no dithering - dithering would
+   scatter the magenta key).
+
+`blink.png` is the sleepy pose with only the largest connected blob kept, so the
+closed-eye frame has no detached "Zzz" glyphs.
+
+```
+python tools/prep_pet_sprites.py     # rebuild data/pet/*.png
+pio run -e esp32dev -t uploadfs      # flash LittleFS
+```
+
+Files are ~15-16 KB each, 266 KB total, comfortably inside the 1.4 MB LittleFS
+partition created by `board_build.filesystem = littlefs`.
+
+The output names are the `PetExpression` values in
+`src/graphics/PetExpressions.h`.  Adding a pose means adding a `POSES` entry in
+the tool and a matching enumerator/name in the header.
+
+## Decode and compositing
+
+`PetRenderer::drawPet()` only decodes when the requested expression differs from
+the cached one:
+
+```
+LittleFS.open("/pet/<name>.png")
+  -> read into a heap buffer
+  -> png.openRAM(buf, size, pngDraw)
+  -> png.decode(nullptr, 0)
+  -> png.getLineAsRGB565(..., PNG_RGB565_LITTLE_ENDIAN, opaque)
+  -> png.close(), free(buf)
+```
+
+`pngDraw()` copies each decoded row into the frame cache.  The cache holds native
+little-endian RGB565.  `TFT_eSprite` stores sprite pixels byte-swapped, so the
+blitter writes:
+
+```cpp
+row[x] = (p << 8) | (p >> 8);
+```
+
+while skipping pixels equal to the magenta key (`0xF81F`, read from the decoded
+frame's corner).  This is the same hand-compositing approach used by
+Giraffegotchi; the `TFT_eSprite` transparent `pushSprite` overload is avoided.
+
+The contact shadow (three blended ellipses) is painted into the lower strip
+before the pet, using the current scene's ground colour, so the character reads
+as standing on the ground rather than floating.
+
+## Scenes
+
+`src/graphics/Background.cpp` contains the 24 original scenes, ported to
+playfield-local coordinates.  `scene::draw()` receives an `ox`/`oy` translation
+and draws only the rows owned by the target strip, which is why the same scene
+function can paint either strip or the panel fallback.
+
+Improvements over the original procedural version:
+
+- one blended scanline per row instead of 3 px colour bands (no posterisation);
+- sun/moon glows and shaded clouds;
+- smoother hills, trees, rain/snow/star particles;
+- each layer keeps its own drift rate for parallax.
+
+## Animation
+
+`AnimationManager` is deliberately independent of gameplay:
+
+- `motion(now, kind)` returns a small `dx/dy` for idle breathing, sleeping,
+  happy bounce, shaking and chewing;
+- `expression(now, base, allowBlink)` returns `Blink` for ~120 ms at random
+  2.6-6.5 s intervals, unless a one-shot reaction owns the face.
+
+`src/main.cpp` decides the base expression from gameplay state:
+
+| State            | Expression          | Motion  |
+| ---------------- | ------------------- | ------- |
+| Idle mood        | `moodExpression()`  | Idle    |
+| Sleeping         | `Sleepy`            | Sleep   |
+| Petting          | `Love`              | Happy   |
+| Feeding          | `Excited`/`Kiss`/`Happy` | Eat |
+| Shaken           | `Dizzy`             | Shake   |
+| Hungry           | `Sad`               | Idle    |
+| Learning mode    | `Thinking`          | Idle    |
+
+The 20-slot mood table intentionally maps the first five slots to the old face
+renderer's special cases (happy / serious / sad / surprised / glitchy) because the
+mood-3 sound cue (`onorain.mp3`) is part of the original personality.
+
+## Frame pacing
+
+`loop()` polls touch every pass, then renders at most once per `FRAME_MS` (50 ms,
+i.e. 20 FPS preferred target).  Background motion is driven by `millis()`, so it
+is independent of the achieved frame rate.  There are no long `delay()` calls in
+the interaction loop; the audio driver keeps running in its own FreeRTOS task.
+
+Serial output every 5 s:
+
+```
+[loop] 20.0 fps  frame=34ms  heap=... maxAlloc=...
+```
+
+Every 30 s the renderer also prints allocation/asset status.
+
+## Performance knobs
+
+If a particular board is slower than expected:
+
+1. raise `FRAME_MS` to 66 (15 FPS fallback);
+2. shorten the overlay/particle counts in `src/main.cpp`;
+3. simplify expensive scenes (the rainbow and smooth arcs are the heaviest);
+4. keep the two-strip layout - do **not** replace it with a full framebuffer.
+
+Blink and expression changes cost one PNG decode (~15 KB each) on the frame they
+occur.  That is intentional: keeping every frame decoded would not fit without
+PSRAM.
+
+## Verification checklist
+
+- [x] `pio run -e esp32dev` builds (Arduino-ESP32 2.0.14 / TFT_eSPI 2.5.43).
+- [x] `pio run -e esp32dev -t buildfs` produces a 1.4 MB LittleFS image.
+- [ ] On hardware: confirm `[render] strips=ok cache=ok assets=ok`.
+- [ ] On hardware: measure `[loop]` FPS and `frame` time; target >= 15 FPS.
+- [ ] On hardware: touch while petting/feeding/shaking and while sleeping.
+- [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

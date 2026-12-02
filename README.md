@@ -1,67 +1,132 @@
-Nina AI Companion: Interactive ESP32 Desktop Pet for the CYD Cheap Yellow Display 2.8"
-Nina is an interactive, emotive desktop companion powered by the famous CYD(Cheap Yellow Display). She features a dynamic personality with over 20 random moods, interactive animations (petting, feeding, shaking), and a dedicated "Learning Mode" for educational use.
+# NinaGotchi
 
-🌟 Features
-Dynamic Emotions: Over 20 unique facial expressions that change every 10 seconds.
+Nina is an interactive ESP32 desktop pet for the **CYD (Cheap Yellow Display,
+ESP32-2432S028R)**.  She lives in an animated 2D scene, changes expression every
+few seconds, purrs when petted, eats cookies, complains when shaken, sleeps when
+ignored, and turns into a flashcard buddy in Learning Mode.
 
-Interactive Touch Sensors:
+The graphics layer was rebuilt around pre-rendered character art: sixteen
+original leopard stickers, decoded from LittleFS and composited over one of 24
+animated procedural scenes.  No 3D rendering and no PSRAM are required.
 
-Petting: Nina reacts with heart-eyes when you touch the heart icon.
+![Pet expressions](docs/images/expressions.png)
 
-Feeding: Watch Nina eat a chocolate chip cookie with a realistic 5-second chewing animation.
+## Features
 
-Shaking: Nina expresses distress with a floating, fading "Aghhhh !!!" animation when shaken.
+- **16 expressions** (happy, excited, wink, cool, love, bored, sad, KO, peace,
+  starstruck, kiss, shocked, angry, thinking, dizzy, sleepy) plus a derived
+  blink frame.
+- **Soft, toy-like presentation**: contact shadow, breathing idle sway, happy
+  hops, chewing bob, sleeping breath and shake wobble.
+- **24 animated backdrops** (meadow, sunset, night, rain, storm, snow, city,
+  beach, desert, fireworks-free rainbow, and more) with parallax drift.
+- **Care interactions** preserved from the original project: pet, feed, shake,
+  sleep/wake, hungry moods, and the original MP3 cues.
+- **Learning Mode**: random letters and numbers with audio, a paper flashcard and
+  the pet leaning out of the way.
+- **CYD-friendly rendering**: two 259x120 sprite strips instead of a 124 KB
+  framebuffer, magenta-keyed sprites in LittleFS, one decoded expression frame
+  cached in RAM.
+- **Graceful degradation**: if the filesystem or an allocation is unavailable,
+  the pet becomes a small procedural fallback instead of a blank screen.
 
-Learning Mode: Toggle between "Pet Mode" and "Learning Mode" to display randomized letters and numbers.
+## Hardware
 
-Energy Saving: Nina automatically goes to sleep with a "Zzz" animation after 5 minutes of inactivity to save power.
+| Item      | Details                                                    |
+| --------- | ---------------------------------------------------------- |
+| MCU       | ESP32 (CYD module, 4 MB flash, no PSRAM assumed)           |
+| Display   | 2.8" 240x320 ILI9341, rotated to 320x240                   |
+| Touch     | XPT2046 resistive, separate SPI bus                        |
+| Audio     | DF1201S MP3 player on `Serial2` (RX 27, TX 22)             |
+| Backlight | GPIO 21                                                    |
 
-🛠 Hardware Requirements
-Controller: CYD 2.8".
+Display pins (HSPI): MISO 12, MOSI 13, SCLK 14, CS 15, DC 2, RST -1.
 
-Display: 2.8" ILI9341 TFT LCD with XPT2046 Touch Controller.
+Touch pins (VSPI): IRQ 36, MOSI 32, MISO 39, CLK 25, CS 33.
 
-⚙️ Installation & Library Setup
-To compile this project, you will need the Arduino IDE and the following libraries:
+These live in `User_Setup.h`; `platformio.ini` compiles with
+`-DUSER_SETUP_LOADED=1` and `-DUSE_HSPI_PORT=1`.
 
-TFT_eSPI by Bodmer.
+## Build and flash
 
-XPT2046_Touchscreen by Paul Stoffregen.
+[PlatformIO](https://platformio.org/) is the supported build.  The environment is
+pinned to `espressif32@6.5.0` (Arduino-ESP32 2.0.14) because TFT_eSPI 2.5.43
+uses the pre-IDF5 `HSPI_HOST` macro.
 
-⚠️ Critical Step: Configuring User_Setup.h
-The TFT_eSPI library requires manual hardware configuration before the code will display correctly.
+```sh
+# firmware + filesystem (sprite PNGs)
+pio run -e esp32dev
+pio run -e esp32dev -t upload
+pio run -e esp32dev -t uploadfs
+```
 
-Navigate to your Arduino libraries folder (usually Documents/Arduino/libraries).
+The filesystem step is **required once**, and again whenever `data/pet/*.png`
+changes.  It writes a ~270 KB LittleFS image into the 1.4 MB data partition.
 
-Open the TFT_eSPI folder and locate the file User_Setup.h.
+The MP3 files in `Sounds/` belong on the DF1201S SD card (root), together with
+the letter/number clips.  Audio is optional: if the player is not detected the
+pet still runs silently.
 
-Replace the contents or edit the file to match the following pinout used in this project:
+## Rebuilding the sprites
 
-C++
+`data/pet/*.png` is generated from `assets/moods/sticker_*.png`:
 
-#define TFT_MISO 19
-#define TFT_MOSI 23
-#define TFT_SCLK 18
-#define TFT_CS   15  // Chip select control pin
-#define TFT_DC    2  // Data Command control pin
-#define TFT_RST   4  // Reset pin (could connect to RST pin)
+```sh
+python -m pip install pillow
+python tools/prep_pet_sprites.py
+pio run -e esp32dev -t uploadfs
+```
 
-#define ILI9341_DRIVER // Ensure the correct driver is uncommented
+The tool removes the flat white background with a border flood fill, trims and
+centres each pose on a 176x216 canvas, keys transparency to magenta `0xF81F`,
+and writes adaptive-palette PNGs.  `blink.png` is the sleepy pose with the
+detached "Zzz" removed.  See [docs/GRAPHICS.md](docs/GRAPHICS.md) for the full
+pipeline and memory budget.
 
-// Touch Controller Pins
-#define TOUCH_CS 33
-🚀 Usage
-Sidebar Controls:
+## Controls
 
-Heart: Trigger the petting animation.
+- **Heart** – pet Nina: heart particles, happy bounce, affection sound.
+- **Cookie** – feed her: a cookie flies to her mouth, then a chewing loop.
+- **Spiral** – shake her: wobble, sweat drops, floating "Aghhhh !!!".
+- **1A / X** – toggle Learning Mode.  A random letter or number appears on a
+  flashcard and its sound plays every 3 seconds.
+- **Tap anywhere** – wake her from sleep.
 
-Cookie: Feed Nina (features a shrinking cookie and chewing mouth).
+After 5 minutes without touch the pet falls asleep (closed eyes, Zzz).  While
+hungry she shows a sad face and a floating "Hungry..."; feeding clears it.
 
-Spiral: Shake Nina (triggering the "Aghhhh !!!" floating text).
+## Project layout
 
-1/A / X: Toggle Learning Mode / Return to Pet Mode.
+```
+src/
+  main.cpp                  gameplay, layout, particles, touch
+  audio.cpp/.h              DF1201S wrapper (unchanged behaviour)
+  graphics/
+    PetRenderer.h/.cpp      strips, PNG decode/cache, keyed blit, overlays
+    Background.h/.cpp       24 animated scenes in playfield-local coordinates
+    AnimationManager.h/.cpp idle/blink/bounce/chew/sleep/shake motion
+    PetExpressions.h        expression enum + filename mapping
+data/pet/*.png              LittleFS sprites (generated)
+tools/prep_pet_sprites.py   source-art -> device-sprite converter
+docs/GRAPHICS.md            renderer architecture and performance notes
+```
 
-Interaction: Nina will breathe and blink naturally. If she falls asleep, simply tap the screen to wake her up.
+## Performance
 
-📝 License
-This project is open-source. Feel free to modify Nina's expressions and behaviors!
+Target is a stable **20 FPS** (50 ms frame budget), with 15 FPS acceptable on a
+slow clone.  The loop polls touch every pass and only renders when the frame
+slot is due.  There is no long `delay()` in the interaction loop; audio runs on
+its own FreeRTOS task.  Serial diagnostics:
+
+```
+[render] strips=ok cache=ok assets=ok heap=... maxAlloc=...
+[loop] 20.0 fps  frame=34ms  heap=... maxAlloc=...
+```
+
+If `assets=FAIL`, run `pio run -e esp32dev -t uploadfs`.  If `strips=FAIL`, the
+renderer falls back to direct panel drawing (slower but functional).
+
+## License
+
+Open source.  The character art in `assets/moods/` and the derived sprites are
+original NinaGotchi artwork.

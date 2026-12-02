@@ -1,0 +1,321 @@
+#include "PetRenderer.h"
+
+#include <LittleFS.h>
+#include <PNGdec.h>
+#include <math.h>
+
+#include "Background.h"
+
+namespace {
+
+PNG s_png;
+uint16_t* s_cache = nullptr;
+int s_cacheW = 0;
+uint16_t s_ground = 0x4D69;   // current scene ground colour (contact shadow)
+
+// PNGdec's callback is a plain C function; it writes each decoded row into the
+// shared frame cache.  The cache keeps PNG's little-endian RGB565 bytes and the
+// blitter swaps them into the sprite's native order — the same trick the
+// giraffegotchi compositing band uses.
+int pngDraw(PNGDRAW* pDraw) {
+  if (pDraw->iWidth > PetRenderer::PET_W) return 0;
+  uint16_t line[PetRenderer::PET_W];
+  s_png.getLineAsRGB565(pDraw, line, PNG_RGB565_LITTLE_ENDIAN, 0xffffffff);
+  if (pDraw->y < PetRenderer::PET_H) {
+    const int w = (pDraw->iWidth < s_cacheW) ? pDraw->iWidth : s_cacheW;
+    memcpy(&s_cache[pDraw->y * s_cacheW], line, w * sizeof(uint16_t));
+  }
+  return 1;
+}
+
+uint16_t blend565(uint16_t a, uint16_t b, float t) {
+  if (t < 0.0f) t = 0.0f;
+  if (t > 1.0f) t = 1.0f;
+  const int r1 = (a >> 11) & 0x1F, g1 = (a >> 5) & 0x3F, b1 = a & 0x1F;
+  const int r2 = (b >> 11) & 0x1F, g2 = (b >> 5) & 0x3F, b2 = b & 0x1F;
+  const int r = r1 + (int)((r2 - r1) * t);
+  const int g = g1 + (int)((g2 - g1) * t);
+  const int bl = b1 + (int)((b2 - b1) * t);
+  return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+}  // namespace
+
+bool PetRenderer::begin(TFT_eSPI* tft) {
+  tft_ = tft;
+
+  // Two smaller allocations are far more reliable than one 124.8 KB block:
+  // ESP32's largest free block is commonly ~110 KB even with plenty of heap.
+  bool ok = true;
+  for (int i = 0; i < STRIPS; i++) {
+    strips_[i] = new TFT_eSprite(tft_);
+    if (!strips_[i]) {
+      ok = false;
+      break;
+    }
+    strips_[i]->setColorDepth(16);
+    if (strips_[i]->createSprite(SCENE_W, STRIP_H) == nullptr) {
+      ok = false;
+      break;
+    }
+  }
+  stripsOk_ = ok;
+  if (!stripsOk_) {
+    for (int i = 0; i < STRIPS; i++) {
+      if (strips_[i]) {
+        strips_[i]->deleteSprite();
+        delete strips_[i];
+        strips_[i] = nullptr;
+      }
+    }
+  }
+
+  cache_ = (uint16_t*)malloc((size_t)PET_W * PET_H * sizeof(uint16_t));
+  if (!cache_) {
+    Serial.println("[render] pet frame cache allocation failed");
+  }
+
+  // The filesystem is normally mounted by setup(); mounting again is harmless
+  // and keeps the renderer usable in isolation.
+  if (!LittleFS.begin(false)) {
+    Serial.println("[render] LittleFS mount failed (sprites unavailable)");
+  }
+  assetsReady_ = LittleFS.exists("/pet/happy.png");
+  if (!assetsReady_) {
+    Serial.println("[render] /pet/happy.png missing: run tools/prep_pet_sprites.py"
+                   " and upload the filesystem");
+  }
+
+  ready_ = true;
+  Serial.printf("[render] strips=%s cache=%s assets=%s heap=%u maxAlloc=%u\n",
+                stripsOk_ ? "ok" : "FAIL", cache_ ? "ok" : "FAIL",
+                assetsReady_ ? "ok" : "FAIL", (unsigned)ESP.getFreeHeap(),
+                (unsigned)ESP.getMaxAllocHeap());
+  return ready_;
+}
+
+bool PetRenderer::decode(PetExpression e) {
+  if (!cache_ || !assetsReady_) return false;
+
+  char path[32];
+  snprintf(path, sizeof(path), "/pet/%s.png", petExpressionName(e));
+
+  auto f = LittleFS.open(path, "r");
+  if (!f) return false;
+  const size_t size = f.size();
+  if (size == 0 || size > 200000) {
+    f.close();
+    return false;
+  }
+  uint8_t* buf = (uint8_t*)malloc(size);
+  if (!buf) {
+    f.close();
+    return false;
+  }
+  f.read(buf, size);
+  f.close();
+
+  s_cache = cache_;
+  s_cacheW = PET_W;
+  bool ok = false;
+  if (s_png.openRAM(buf, size, pngDraw) == PNG_SUCCESS) {
+    ok = (s_png.decode(nullptr, 0) == PNG_SUCCESS);
+    s_png.close();
+    if (ok) key_ = cache_[0];  // corner pixel is the opaque magenta key
+  }
+  free(buf);
+
+  if (ok) {
+    cached_ = e;
+    cachedOk_ = true;
+    failedFor_ = PetExpression::Count;
+  } else {
+    failedFor_ = e;
+  }
+  return ok;
+}
+
+void PetRenderer::beginFrame(uint32_t now, int backgroundIndex) {
+  frameStartMs_ = millis();
+  s_ground = scene::groundColor(backgroundIndex);
+  if (stripsOk_) {
+    for (int i = 0; i < STRIPS; i++) {
+      scene::draw(*strips_[i], backgroundIndex, now, 0, -i * STRIP_H);
+    }
+  } else if (tft_) {
+    scene::draw(*tft_, backgroundIndex, now, SCENE_X, 0);
+  }
+}
+
+void PetRenderer::drawPet(PetExpression expression, int dx, int dy) {
+  if (cached_ != expression && failedFor_ != expression) {
+    decode(expression);
+  }
+
+  if (cachedOk_) {
+    if (stripsOk_) {
+      blitPet(dx, dy);
+    } else {
+      blitPetDirect(dx, dy);
+    }
+  } else {
+    drawFallbackPet(dx, dy);
+  }
+}
+
+void PetRenderer::blitPet(int dx, int dy) {
+  const int px = PET_X + dx;
+  const int py = PET_Y + dy;
+  if (px < 0 || px + PET_W > SCENE_W || py < 0 || py + PET_H > SCENE_H) {
+    return;  // offsets are small; never let the blitter write out of bounds
+  }
+
+  for (int s = 0; s < STRIPS; s++) {
+    const int top = s * STRIP_H;
+    const int y0 = (py > top) ? py : top;
+    const int y1 = ((py + PET_H) < (top + STRIP_H)) ? (py + PET_H) : (top + STRIP_H);
+    if (y1 <= y0) continue;
+
+    // Shadow first, so it sits under the feet but over the background.  It
+    // stays on the ground while the body bobs or hops above it.
+    if (s == STRIPS - 1) {
+      const int sx = px + PET_W / 2;
+      const int sy = PET_Y + PET_H - 6;
+      TFT_eSprite& g = *strips_[s];
+      const int ly = sy - top;
+      g.fillEllipse(sx, ly, 50, 9, blend565(s_ground, 0x0000, 0.12f));
+      g.fillEllipse(sx, ly, 38, 7, blend565(s_ground, 0x0000, 0.20f));
+      g.fillEllipse(sx, ly, 26, 5, blend565(s_ground, 0x0000, 0.30f));
+    }
+
+    TFT_eSprite& g = *strips_[s];
+    uint16_t* dst = (uint16_t*)g.getPointer();
+    if (!dst) continue;
+
+    for (int sy = y0; sy < y1; sy++) {
+      const uint16_t* src = &cache_[(sy - py) * PET_W];
+      uint16_t* row = &dst[(sy - top) * SCENE_W + px];
+      for (int x = 0; x < PET_W; x++) {
+        const uint16_t p = src[x];
+        if (p == key_) continue;
+        row[x] = (uint16_t)((p << 8) | (p >> 8));
+      }
+    }
+  }
+}
+
+void PetRenderer::blitPetDirect(int dx, int dy) {
+  if (!tft_) return;
+  const int px = SCENE_X + PET_X + dx;
+  const int py = PET_Y + dy;
+  const int groundY = PET_Y + PET_H - 6;
+  tft_->fillEllipse(px + PET_W / 2, groundY, 50, 9,
+                    blend565(s_ground, 0x0000, 0.12f));
+  tft_->fillEllipse(px + PET_W / 2, groundY, 38, 7,
+                    blend565(s_ground, 0x0000, 0.20f));
+  const bool sw = tft_->getSwapBytes();
+  tft_->setSwapBytes(true);
+  tft_->pushImage(px, py, PET_W, PET_H, cache_, key_);
+  tft_->setSwapBytes(sw);
+}
+
+void PetRenderer::drawFallbackPet(int dx, int dy) {
+  // Visible fallback if the LittleFS sprites are missing: a tiny round friend,
+  // not a blank playfield.  It uses the same scene-coordinate helpers.
+  const int cx = PET_X + PET_W / 2 + dx;
+  const int cy = PET_Y + PET_H / 2 + dy;
+  fillSmoothCircle(cx, cy, 70, 0xFD20);
+  fillSmoothCircle(cx, cy + 20, 55, 0xFFEB);
+  fillSmoothCircle(cx - 26, cy - 12, 9, 0xFFFF);
+  fillSmoothCircle(cx + 26, cy - 12, 9, 0xFFFF);
+  fillSmoothCircle(cx - 26, cy - 12, 5, 0x0000);
+  fillSmoothCircle(cx + 26, cy - 12, 5, 0x0000);
+  fillRoundRect(cx - 12, cy + 22, 24, 6, 3, 0x0000);
+}
+
+void PetRenderer::endFrame() {
+  if (stripsOk_) {
+    strips_[0]->pushSprite(SCENE_X, 0);
+    strips_[1]->pushSprite(SCENE_X, STRIP_H);
+  }
+  lastFrameMs_ = millis() - frameStartMs_;
+}
+
+// Every overlay primitive is issued to BOTH strips.  The sprite clips whatever
+// falls outside its 120-row window, so an object straddling the seam is simply
+// painted in two pieces instead of being cut in half by a single-target choice.
+#define FOR_EACH_STRIP(BODY)                     \
+  do {                                           \
+    if (stripsOk_) {                             \
+      for (int s_ = 0; s_ < STRIPS; s_++) {      \
+        TFT_eSPI* g_ = strips_[s_];              \
+        const int oy_ = s_ * STRIP_H;            \
+        (void)oy_;                               \
+        BODY;                                    \
+      }                                          \
+    } else if (tft_) {                           \
+      TFT_eSPI* g_ = tft_;                       \
+      const int oy_ = 0;                         \
+      (void)oy_;                                 \
+      BODY;                                      \
+    }                                            \
+  } while (0)
+
+void PetRenderer::fillCircle(int x, int y, int r, uint16_t color) {
+  FOR_EACH_STRIP(g_->fillCircle(x + sceneX(), y - oy_, r, color));
+}
+
+void PetRenderer::fillSmoothCircle(int x, int y, int r, uint16_t color) {
+  FOR_EACH_STRIP(g_->fillSmoothCircle(x + sceneX(), y - oy_, r, color));
+}
+
+void PetRenderer::fillRect(int x, int y, int w, int h, uint16_t color) {
+  FOR_EACH_STRIP(g_->fillRect(x + sceneX(), y - oy_, w, h, color));
+}
+
+void PetRenderer::fillRoundRect(int x, int y, int w, int h, int radius,
+                                uint16_t color) {
+  FOR_EACH_STRIP(
+      g_->fillSmoothRoundRect(x + sceneX(), y - oy_, w, h, radius, color));
+}
+
+void PetRenderer::drawFastHLine(int x, int y, int w, uint16_t color) {
+  FOR_EACH_STRIP(g_->drawFastHLine(x + sceneX(), y - oy_, w, color));
+}
+
+void PetRenderer::fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3,
+                               uint16_t color) {
+  FOR_EACH_STRIP(g_->fillTriangle(x1 + sceneX(), y1 - oy_, x2 + sceneX(),
+                                  y2 - oy_, x3 + sceneX(), y3 - oy_, color));
+}
+
+void PetRenderer::drawHeart(int x, int y, int size, uint16_t color) {
+  FOR_EACH_STRIP({
+    const int px_ = x + sceneX();
+    const int ly_ = y - oy_;
+    g_->fillSmoothCircle(px_ - size / 2, ly_, size / 2, color);
+    g_->fillSmoothCircle(px_ + size / 2, ly_, size / 2, color);
+    g_->fillTriangle(px_ - size, ly_ + size / 4, px_ + size, ly_ + size / 4,
+                     px_, ly_ + size, color);
+  });
+}
+
+void PetRenderer::drawText(const char* text, int x, int y, uint8_t size,
+                           uint16_t color, uint8_t font) {
+  FOR_EACH_STRIP({
+    g_->setTextDatum(MC_DATUM);
+    g_->setTextColor(color);
+    g_->setTextFont(font);
+    g_->setTextSize(size);
+    g_->drawString(text, x + sceneX(), y - oy_);
+    g_->setTextFont(1);
+    g_->setTextSize(1);
+  });
+}
+
+void PetRenderer::logStatus() const {
+  Serial.printf("[render] heap=%u maxAlloc=%u strips=%s assets=%s frame=%ums\n",
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(),
+                stripsOk_ ? "ok" : "FAIL", assetsReady_ ? "ok" : "FAIL",
+                (unsigned)lastFrameMs_);
+}
