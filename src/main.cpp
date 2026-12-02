@@ -455,6 +455,10 @@ void updateBackground(uint32_t now) {
 
 // --- SETUP / LOOP ----------------------------------------------------------
 void setup() {
+  Serial.begin(115200);
+  delay(50);
+  Serial.println("\n[boot] NinaGotchi sprite build");
+
   randomSeed(esp_random());
 
   pinMode(TFT_BL, OUTPUT);

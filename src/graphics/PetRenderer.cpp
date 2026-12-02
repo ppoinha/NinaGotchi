@@ -78,12 +78,18 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
   // The filesystem is normally mounted by setup(); mounting again is harmless
   // and keeps the renderer usable in isolation.
   if (!LittleFS.begin(false)) {
-    Serial.println("[render] LittleFS mount failed (sprites unavailable)");
+    Serial.println("[render] LittleFS mount failed (no filesystem image?)");
   }
   assetsReady_ = LittleFS.exists("/pet/happy.png");
-  if (!assetsReady_) {
-    Serial.println("[render] /pet/happy.png missing: run tools/prep_pet_sprites.py"
-                   " and upload the filesystem");
+  if (assetsReady_) {
+    auto f = LittleFS.open("/pet/happy.png", "r");
+    Serial.printf("[render] /pet/happy.png present (%u bytes)\n",
+                  f ? (unsigned)f.size() : 0u);
+    if (f) f.close();
+  } else {
+    Serial.printf("[render] /pet/happy.png missing (/pet exists=%d): flash the"
+                  " filesystem with 'pio run -e esp32dev -t uploadfs'\n",
+                  (int)LittleFS.exists("/pet"));
   }
 
   ready_ = true;
@@ -122,10 +128,20 @@ bool PetRenderer::decode(PetExpression e) {
   s_cache = cache_;
   s_cacheW = PET_W;
   bool ok = false;
-  if (s_png.openRAM(buf, size, pngDraw) == PNG_SUCCESS) {
-    ok = (s_png.decode(nullptr, 0) == PNG_SUCCESS);
+  int openRc = s_png.openRAM(buf, size, pngDraw);
+  if (openRc == PNG_SUCCESS) {
+    const int decodeRc = s_png.decode(nullptr, 0);
+    ok = (decodeRc == PNG_SUCCESS);
     s_png.close();
-    if (ok) key_ = cache_[0];  // corner pixel is the opaque magenta key
+    if (ok) {
+      key_ = cache_[0];  // corner pixel is the opaque magenta key
+    } else {
+      Serial.printf("[render] decode failed: %s (%u bytes, rc=%d)\n", path,
+                    (unsigned)size, decodeRc);
+    }
+  } else {
+    Serial.printf("[render] openRAM failed: %s (%u bytes, rc=%d)\n", path,
+                  (unsigned)size, openRc);
   }
   free(buf);
 
