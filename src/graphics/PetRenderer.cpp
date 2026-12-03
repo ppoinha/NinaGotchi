@@ -74,24 +74,37 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
   // depends on heap fragmentation.
   fileBuf_ = s_fileBuf;
 
-  // Two smaller allocations are far more reliable than one 124.8 KB block:
-  // ESP32's largest free block is commonly ~110 KB even with plenty of heap.
-  bool ok = true;
-  for (int i = 0; i < STRIPS; i++) {
-    strips_[i] = new TFT_eSprite(tft_);
-    if (!strips_[i]) {
-      ok = false;
+  // Two smaller allocations are far more reliable than one 124.8 KB block.
+  // Start with the fewest strips and fall back to smaller ones if the heap is
+  // too fragmented for all of them: on a real CYD two 62 KB strips failed even
+  // with 244 KB free because no second >=62 KB block remained.  Total buffer
+  // memory is the same for every count.
+  for (int count = 2; count <= MAX_STRIPS; count++) {
+    if (SCENE_H % count != 0) continue;
+    const int h = SCENE_H / count;
+    bool ok = true;
+    for (int i = 0; i < count; i++) {
+      strips_[i] = new TFT_eSprite(tft_);
+      if (!strips_[i]) {
+        ok = false;
+        break;
+      }
+      strips_[i]->setColorDepth(16);
+      if (strips_[i]->createSprite(SCENE_W, h) == nullptr) {
+        Serial.printf(
+            "[render] strip %d/%d (%dx%d) failed: heap=%u maxAlloc=%u\n",
+            i + 1, count, SCENE_W, h, (unsigned)ESP.getFreeHeap(),
+            (unsigned)ESP.getMaxAllocHeap());
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      stripCount_ = count;
+      stripH_ = h;
       break;
     }
-    strips_[i]->setColorDepth(16);
-    if (strips_[i]->createSprite(SCENE_W, STRIP_H) == nullptr) {
-      ok = false;
-      break;
-    }
-  }
-  stripsOk_ = ok;
-  if (!stripsOk_) {
-    for (int i = 0; i < STRIPS; i++) {
+    for (int i = 0; i < count; i++) {
       if (strips_[i]) {
         strips_[i]->deleteSprite();
         delete strips_[i];
@@ -99,6 +112,7 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
       }
     }
   }
+  stripsOk_ = stripCount_ > 0;
 
   // One palette-indexed frame: 38 KB instead of 76 KB for RGB565.  Even after
   // the two 62 KB strips, the largest free block is ~69 KB, which fits this.
@@ -140,10 +154,10 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
                 (int)PetExpression::Count);
 
   ready_ = true;
-  Serial.printf("[render] strips=%s cache=%s assets=%s heap=%u maxAlloc=%u\n",
-                stripsOk_ ? "ok" : "FAIL", cache_ ? "ok" : "FAIL",
-                assetsReady_ ? "ok" : "FAIL", (unsigned)ESP.getFreeHeap(),
-                (unsigned)ESP.getMaxAllocHeap());
+  Serial.printf("[render] strips=%s (%dx%d rows) cache=%s assets=%s heap=%u maxAlloc=%u\n",
+                stripsOk_ ? "ok" : "FAIL", stripCount_, stripH_,
+                cache_ ? "ok" : "FAIL", assetsReady_ ? "ok" : "FAIL",
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
   return ready_;
 }
 
@@ -249,8 +263,8 @@ void PetRenderer::beginFrame(uint32_t now, int backgroundIndex) {
   frameStartMs_ = millis();
   s_ground = scene::groundColor(backgroundIndex);
   if (stripsOk_) {
-    for (int i = 0; i < STRIPS; i++) {
-      scene::draw(*strips_[i], backgroundIndex, now, 0, -i * STRIP_H);
+    for (int i = 0; i < stripCount_; i++) {
+      scene::draw(*strips_[i], backgroundIndex, now, 0, -i * stripH_);
     }
   } else if (tft_) {
     scene::draw(*tft_, backgroundIndex, now, SCENE_X, 0);
@@ -296,15 +310,15 @@ void PetRenderer::blitPet(int dx, int dy) {
   if (x0 >= x1) return;
 
   int written = 0;
-  for (int s = 0; s < STRIPS; s++) {
-    const int top = s * STRIP_H;
+  for (int s = 0; s < stripCount_; s++) {
+    const int top = s * stripH_;
     const int y0 = max(py, max(top, 0));
-    const int y1 = min(py + PET_H, min(top + STRIP_H, SCENE_H));
+    const int y1 = min(py + PET_H, min(top + stripH_, SCENE_H));
     if (y1 <= y0) continue;
 
     // Shadow first, so it sits under the feet but over the background.  It
     // stays on the ground while the body bobs or hops above it.
-    if (s == STRIPS - 1) {
+    if (s == stripCount_ - 1) {
       const int sx = px + PET_W / 2;
       const int sy = PET_Y + PET_H - 6;
       TFT_eSprite& g = *strips_[s];
@@ -377,21 +391,22 @@ void PetRenderer::drawFallbackPet(int dx, int dy) {
 
 void PetRenderer::endFrame() {
   if (stripsOk_) {
-    strips_[0]->pushSprite(SCENE_X, 0);
-    strips_[1]->pushSprite(SCENE_X, STRIP_H);
+    for (int s = 0; s < stripCount_; s++) {
+      strips_[s]->pushSprite(SCENE_X, SCENE_Y + s * stripH_);
+    }
   }
   lastFrameMs_ = millis() - frameStartMs_;
 }
 
-// Every overlay primitive is issued to BOTH strips.  The sprite clips whatever
-// falls outside its 120-row window, so an object straddling the seam is simply
-// painted in two pieces instead of being cut in half by a single-target choice.
+// Every overlay primitive is issued to ALL strips.  Each sprite clips whatever
+// falls outside its row window, so an object straddling a seam is simply painted
+// in pieces instead of being cut in half by a single-target choice.
 #define FOR_EACH_STRIP(BODY)                     \
   do {                                           \
     if (stripsOk_) {                             \
-      for (int s_ = 0; s_ < STRIPS; s_++) {      \
+      for (int s_ = 0; s_ < stripCount_; s_++) { \
         TFT_eSPI* g_ = strips_[s_];              \
-        const int oy_ = s_ * STRIP_H;            \
+        const int oy_ = s_ * stripH_;            \
         (void)oy_;                               \
         BODY;                                    \
       }                                          \
@@ -456,8 +471,8 @@ void PetRenderer::drawText(const char* text, int x, int y, uint8_t size,
 }
 
 void PetRenderer::logStatus() const {
-  Serial.printf("[render] heap=%u maxAlloc=%u strips=%s assets=%s frame=%ums\n",
+  Serial.printf("[render] heap=%u maxAlloc=%u strips=%s(%dx%d) assets=%s frame=%ums\n",
                 (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(),
-                stripsOk_ ? "ok" : "FAIL", assetsReady_ ? "ok" : "FAIL",
-                (unsigned)lastFrameMs_);
+                stripsOk_ ? "ok" : "FAIL", stripCount_, stripH_,
+                assetsReady_ ? "ok" : "FAIL", (unsigned)lastFrameMs_);
 }

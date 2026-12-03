@@ -5,11 +5,12 @@
 
 #include "PetExpressions.h"
 
-// Draws the animated playfield into two off-screen strips and pushes each strip
-// atomically.  This is the CYD-friendly version of a compositing band: a
+// Draws the animated playfield into a stack of off-screen strips and pushes each
+// strip atomically.  This is the CYD-friendly version of a compositing band: a
 // 259x240 RGB565 framebuffer would be one 124,800-byte allocation, which is
-// above the ESP32's usual largest free block.  Two 259x120 strips are ~62 KB
-// each and fit comfortably without PSRAM.
+// above the ESP32's usual largest free block.  The renderer picks the fewest
+// strips that all fit (2 x 62 KB when the heap is clean, more/smaller when it is
+// fragmented) and falls back to direct panel drawing if none can be created.
 //
 // Sprites live in LittleFS (data/pet/*.png) as 8-bit indexed PNGs, are decoded
 // on demand with PNGdec, and cached as one palette-indexed frame.  The cache is
@@ -24,8 +25,10 @@ class PetRenderer {
   static constexpr int SCENE_Y = 0;
   static constexpr int SCENE_W = 259;
   static constexpr int SCENE_H = 240;
-  static constexpr int STRIPS = 2;
-  static constexpr int STRIP_H = SCENE_H / STRIPS;
+  // The scene is composed in N stacked strips.  N is chosen at runtime: as few
+  // as possible, but small enough that every strip allocation succeeds on a
+  // fragmented heap (two 62 KB strips do not always fit, even with 240 KB free).
+  static constexpr int MAX_STRIPS = 8;
   static constexpr int PET_W = 176;    // must match tools/prep_pet_sprites.py
   static constexpr int PET_H = 216;
   static constexpr int PET_X = (SCENE_W - PET_W) / 2;
@@ -72,7 +75,9 @@ class PetRenderer {
   void drawFallbackPet(int dx, int dy);
 
   TFT_eSPI* tft_ = nullptr;
-  TFT_eSprite* strips_[STRIPS] = {nullptr, nullptr};
+  TFT_eSprite* strips_[MAX_STRIPS] = {};
+  int stripCount_ = 0;              // chosen at runtime; 0 = unavailable
+  int stripH_ = 0;                  // rows per strip
   bool stripsOk_ = false;
   bool ready_ = false;
   bool assetsReady_ = false;

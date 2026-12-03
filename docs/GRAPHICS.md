@@ -19,7 +19,7 @@ The display is driven by `TFT_eSPI`; touch by `XPT2046_Touchscreen`.  Sprites an
 the animated playfield are rendered by `TFT_eSprite` instances and pushed once
 per frame.
 
-## Why two strips instead of one framebuffer
+## Why strips instead of one framebuffer
 
 The playfield is 259x240 pixels (everything right of the 60 px sidebar).  One
 16-bit framebuffer would be:
@@ -29,16 +29,23 @@ The playfield is 259x240 pixels (everything right of the 60 px sidebar).  One
 ```
 
 That is larger than the ESP32's typical largest contiguous heap block
-(~110 KB), so a single allocation is unreliable.  The renderer therefore owns
-two `259x120` sprites:
+(~110 KB), so a single allocation is unreliable.  The renderer therefore splits
+the playfield into N stacked strips of `259 x (240 / N)`.
 
 ```
-259 * 120 * 2 = 62,160 bytes each  -> 124,320 bytes total
+N = 2:  259 * 120 * 2 = 62,160 bytes each  -> 124,320 bytes total
+N = 4:  259 *  60 * 2 = 31,080 bytes each  -> 124,320 bytes total
 ```
 
-Each strip is drawn independently and pushed atomically.  The seam falls in the
-middle of the pet, but both strips are updated from the same scene graph every
-frame, so there is no visible tear.
+`PetRenderer::begin()` tries N = 2 first and increases N (3, 4, ... up to 8)
+until every strip allocates.  Total buffer memory is always 124,320 bytes, but
+smaller blocks survive a fragmented heap.  On a real CYD, two 62 KB strips
+failed even with 244 KB free because no second >=62 KB block remained; the
+ladder picked four 31 KB strips instead.
+
+Each strip is drawn independently and pushed atomically.  Seams can fall across
+the pet, but every strip is updated from the same scene graph each frame, so
+there is no visible tear.
 
 The decoded pet frame is cached separately as 8-bit palette indices:
 
@@ -46,15 +53,15 @@ The decoded pet frame is cached separately as 8-bit palette indices:
 176 * 216 * 1 = 38,016 bytes   + 256 * 2 palette bytes
 ```
 
-An RGB565 cache would be 76 KB, which does **not** fit: after the two strips the
-largest free heap block is only about 69 KB.  The source sprites are 8-bit
-indexed PNGs, so keeping the index byte per pixel is lossless.
+An RGB565 cache would be 76 KB, which does **not** fit alongside the strips.  The
+source sprites are 8-bit indexed PNGs, so keeping the index byte per pixel is
+lossless.
 
 Budget at runtime (no PSRAM):
 
 | Allocation                     | Bytes   |
 | ------------------------------ | ------- |
-| 2 x playfield strip           | 124,320 |
+| Playfield strips (total)      | 124,320 |
 | Decoded expression cache      |  38,528 |
 | PNG file buffer (static)      |  17,000 |
 | Heap needed by the rest of the app | remainder |
@@ -211,7 +218,7 @@ keep those hitches rare.
 
 - [x] `pio run -e esp32dev` builds (Arduino-ESP32 2.0.14 / TFT_eSPI 2.5.43).
 - [x] `pio run -e esp32dev -t buildfs` produces a 1.4 MB LittleFS image.
-- [ ] On hardware: confirm `[render] strips=ok cache=ok assets=ok`.
+- [ ] On hardware: confirm `[render] strips=ok (...) cache=ok assets=ok`.
 - [ ] On hardware: measure `[loop]` FPS and `frame` time; target >= 15 FPS.
 - [ ] On hardware: touch while petting/feeding/shaking and while sleeping.
 - [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

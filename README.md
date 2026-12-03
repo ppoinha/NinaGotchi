@@ -119,12 +119,13 @@ slot is due.  There is no long `delay()` in the interaction loop; audio runs on
 its own FreeRTOS task.  Serial diagnostics:
 
 ```
-[render] strips=ok cache=ok assets=ok heap=... maxAlloc=...
+[render] strips=ok (4x60 rows) cache=ok assets=ok heap=... maxAlloc=...
 [loop] 20.0 fps  frame=34ms  heap=... maxAlloc=...
 ```
 
-If `assets=FAIL`, run `pio run -e esp32dev -t uploadfs`.  If `strips=FAIL`, the
-renderer falls back to direct panel drawing (slower but functional).
+If `assets=FAIL`, run `pio run -e esp32dev -t uploadfs`.  The renderer tries
+2 strips first and increases the count until all fit; only if none can be
+created does it fall back to direct panel drawing (slower but functional).
 
 ## License
 
