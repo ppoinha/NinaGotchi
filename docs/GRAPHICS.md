@@ -56,8 +56,14 @@ Budget at runtime (no PSRAM):
 | ------------------------------ | ------- |
 | 2 x playfield strip           | 124,320 |
 | Decoded expression cache      |  38,528 |
-| PNG file buffer (temporary)   | ~16,000 |
+| PNG file buffer (static)      |  17,000 |
 | Heap needed by the rest of the app | remainder |
+
+The PNG file buffer is a compile-time `static` array rather than a heap block.
+That matters on real hardware: once the strips and the 38 KB cache are in place,
+the largest free block can still refuse a 16 KB `malloc`, and that exact failure
+left the pet invisible.  With a static buffer, sprite decoding needs **no heap at
+all** (PNGdec keeps its own line buffers in BSS).
 
 `PetRenderer::begin()` logs `heap`, `maxAlloc`, strip/cache/asset status at boot,
 and `loop()` logs frame time and heap every 30 s.  If an allocation fails the
@@ -104,10 +110,10 @@ the cached one:
 
 ```
 LittleFS.open("/pet/<name>.png")
-  -> read into a heap buffer
+  -> read into the static file buffer
   -> png.openRAM(buf, size, pngDraw)
   -> png.decode(nullptr, 0)
-  -> png.close(), free(buf)
+  -> png.close()
 ```
 
 `pngDraw()` verifies the frame is 8-bit indexed and copies `pDraw->pPixels`

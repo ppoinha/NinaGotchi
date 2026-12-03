@@ -15,6 +15,13 @@ int s_decodedRows = 0;
 uint16_t s_palette[256];      // RGB565 lookup for the current frame
 uint16_t s_ground = 0x4D69;   // current scene ground colour (contact shadow)
 
+// Reserved at compile time, not on the heap.  Once the two display strips and
+// the frame cache are allocated, the largest free block can be too fragmented
+// for even a 16 KB request, which is exactly what broke the sprite decode on
+// hardware.  A static buffer makes decoding independent of heap state; the
+// cost is ~17 KB of DRAM (still well under a third of the chip).
+uint8_t s_fileBuf[PetRenderer::FILE_BUF_BYTES];
+
 // PNGdec's callback is a plain C function.  Our sprites are 8-bit indexed PNGs,
 // so pPixels already holds one palette index per pixel.  Copying indices keeps
 // the cache at 38 KB instead of 76 KB for RGB565, which is what makes the frame
@@ -62,6 +69,10 @@ uint16_t blend565(uint16_t a, uint16_t b, float t) {
 
 bool PetRenderer::begin(TFT_eSPI* tft) {
   tft_ = tft;
+
+  // The PNG read buffer is statically reserved (s_fileBuf) so decoding never
+  // depends on heap fragmentation.
+  fileBuf_ = s_fileBuf;
 
   // Two smaller allocations are far more reliable than one 124.8 KB block:
   // ESP32's largest free block is commonly ~110 KB even with plenty of heap.
@@ -145,19 +156,36 @@ bool PetRenderer::decode(PetExpression e) {
   auto f = LittleFS.open(path, "r");
   if (!f) {
     Serial.printf("[render] cannot open %s\n", path);
+    failedFor_ = e;
+    failedAt_ = millis();
     return false;
   }
   const size_t size = f.size();
   if (size == 0 || size > 200000) {
     Serial.printf("[render] invalid size %s (%u)\n", path, (unsigned)size);
     f.close();
+    failedFor_ = e;
+    failedAt_ = millis();
     return false;
   }
-  uint8_t* buf = (uint8_t*)malloc(size);
+
+  // Prefer the reusable buffer; only fall back to a one-off allocation for a
+  // file larger than any current sprite.
+  bool ownedBuf = false;
+  uint8_t* buf = nullptr;
+  if (fileBuf_ && size <= FILE_BUF_BYTES) {
+    buf = fileBuf_;
+  } else {
+    buf = (uint8_t*)malloc(size);
+    ownedBuf = true;
+  }
   if (!buf) {
-    Serial.printf("[render] no buffer for %s (%u bytes)\n", path,
-                  (unsigned)size);
+    Serial.printf("[render] no buffer %s (%u bytes) heap=%u maxAlloc=%u\n",
+                  path, (unsigned)size, (unsigned)ESP.getFreeHeap(),
+                  (unsigned)ESP.getMaxAllocHeap());
     f.close();
+    failedFor_ = e;
+    failedAt_ = millis();
     return false;
   }
   f.read(buf, size);
@@ -183,28 +211,36 @@ bool PetRenderer::decode(PetExpression e) {
       for (int i = 0; i < PET_W * PET_H; i++) {
         if (s_palette[cache_[i]] != key_) ++opaque;
       }
-      Serial.printf("[render] decoded %s rows=%d idx0=%u key=%04X opaque=%d\n",
+      Serial.printf("[render] decoded %s rows=%d idx0=%u key=%04X opaque=%d heap=%u\n",
                     petExpressionName(e), s_decodedRows, cache_[0], key_,
-                    opaque);
+                    opaque, (unsigned)ESP.getFreeHeap());
       if (opaque == 0) {
         Serial.println("[render] ERROR: frame is fully transparent");
       }
     } else {
-      Serial.printf("[render] decode failed: %s (%u bytes, rc=%d)\n", path,
-                    (unsigned)size, decodeRc);
+      Serial.printf("[render] decode failed: %s (%u bytes, rc=%d, rows=%d, heap=%u)\n",
+                    path, (unsigned)size, decodeRc, s_decodedRows,
+                    (unsigned)ESP.getFreeHeap());
     }
   } else {
-    Serial.printf("[render] openRAM failed: %s (%u bytes, rc=%d)\n", path,
-                  (unsigned)size, openRc);
+    Serial.printf("[render] openRAM failed: %s (%u bytes, rc=%d, heap=%u)\n", path,
+                  (unsigned)size, openRc, (unsigned)ESP.getFreeHeap());
   }
-  free(buf);
+  // The reusable buffer must outlive blitPet(); only free a one-off overflow
+  // buffer.  Freeing fileBuf_ here would leave a dangling pointer and corrupt
+  // the heap on the next decode.
+  if (ownedBuf) free(buf);
 
   if (ok) {
     cached_ = e;
     cachedOk_ = true;
     failedFor_ = PetExpression::Count;
   } else {
+    // The cache was zeroed for this attempt, so it no longer holds a usable
+    // frame: drop it instead of blitting zeros with a stale palette.
+    cachedOk_ = false;
     failedFor_ = e;
+    failedAt_ = millis();
   }
   return ok;
 }
@@ -222,7 +258,12 @@ void PetRenderer::beginFrame(uint32_t now, int backgroundIndex) {
 }
 
 void PetRenderer::drawPet(PetExpression expression, int dx, int dy) {
-  if (cached_ != expression && failedFor_ != expression) {
+  // Retry a failed sprite occasionally (a transient allocation failure should
+  // heal), but never once per frame: that floods the serial log and wastes the
+  // loop budget while the player sees the fallback pet.
+  const bool retryDue =
+      failedFor_ == expression && millis() - failedAt_ > 10000;
+  if (cached_ != expression && (failedFor_ != expression || retryDue)) {
     decode(expression);
   }
 

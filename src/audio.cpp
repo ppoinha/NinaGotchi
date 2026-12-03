@@ -115,7 +115,9 @@ bool audio_begin() {
         Serial.println("DFPlayer initialized successfully.");
     } else {
         isInitialized = false;
-        Serial.println("DFPlayer initialization failed.");
+        Serial.printf("DFPlayer initialization failed (heap=%u maxAlloc=%u).\n",
+                      (unsigned)ESP.getFreeHeap(),
+                      (unsigned)ESP.getMaxAllocHeap());
     }
     
     return success;

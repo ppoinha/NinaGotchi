@@ -30,6 +30,7 @@ class PetRenderer {
   static constexpr int PET_H = 216;
   static constexpr int PET_X = (SCENE_W - PET_W) / 2;
   static constexpr int PET_Y = SCENE_H - PET_H - 2;
+  static constexpr size_t FILE_BUF_BYTES = 17000;  // largest sprite is ~16.3 KB
 
   bool begin(TFT_eSPI* tft);
 
@@ -78,8 +79,10 @@ class PetRenderer {
 
   uint8_t* cache_ = nullptr;        // one decoded frame, PET_W * PET_H indices
   uint16_t key_ = 0;                // magenta key, from the decoded frame's corner
+  uint8_t* fileBuf_ = nullptr;      // one reusable PNG file buffer
   PetExpression cached_ = PetExpression::Count;
   PetExpression failedFor_ = PetExpression::Count;
+  uint32_t failedAt_ = 0;
   bool cachedOk_ = false;
 
   uint32_t lastFrameMs_ = 0;
