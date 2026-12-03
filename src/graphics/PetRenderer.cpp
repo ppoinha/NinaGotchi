@@ -21,6 +21,11 @@ uint16_t s_ground = 0x4D69;   // current scene ground colour (contact shadow)
 // fit alongside the two display strips on a PSRAM-less ESP32.  The palette is
 // converted to RGB565 once per frame on the first row.
 int pngDraw(PNGDRAW* pDraw) {
+  if (pDraw->y == 0) {
+    Serial.printf("[render] png type=%d bpp=%d w=%d pal=%p alpha=%d\n",
+                  pDraw->iPixelType, pDraw->iBpp, pDraw->iWidth,
+                  (void*)pDraw->pPalette, pDraw->iHasAlpha);
+  }
   if (pDraw->iPixelType != PNG_PIXEL_INDEXED || pDraw->iBpp != 8) return 0;
   if (pDraw->iWidth > PetRenderer::PET_W) return 0;
   if (pDraw->y < 0 || pDraw->y >= PetRenderer::PET_H) return 1;
@@ -109,6 +114,20 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
                   (int)LittleFS.exists("/pet"));
   }
 
+  int missing = 0;
+  for (int i = 0; i < (int)PetExpression::Count; i++) {
+    char p[32];
+    snprintf(p, sizeof(p), "/pet/%s.png",
+             petExpressionName((PetExpression)i));
+    if (!LittleFS.exists(p)) {
+      Serial.printf("[render] missing %s\n", p);
+      ++missing;
+    }
+  }
+  Serial.printf("[render] sprite files %d/%d present\n",
+                (int)PetExpression::Count - missing,
+                (int)PetExpression::Count);
+
   ready_ = true;
   Serial.printf("[render] strips=%s cache=%s assets=%s heap=%u maxAlloc=%u\n",
                 stripsOk_ ? "ok" : "FAIL", cache_ ? "ok" : "FAIL",
@@ -124,14 +143,20 @@ bool PetRenderer::decode(PetExpression e) {
   snprintf(path, sizeof(path), "/pet/%s.png", petExpressionName(e));
 
   auto f = LittleFS.open(path, "r");
-  if (!f) return false;
+  if (!f) {
+    Serial.printf("[render] cannot open %s\n", path);
+    return false;
+  }
   const size_t size = f.size();
   if (size == 0 || size > 200000) {
+    Serial.printf("[render] invalid size %s (%u)\n", path, (unsigned)size);
     f.close();
     return false;
   }
   uint8_t* buf = (uint8_t*)malloc(size);
   if (!buf) {
+    Serial.printf("[render] no buffer for %s (%u bytes)\n", path,
+                  (unsigned)size);
     f.close();
     return false;
   }
@@ -154,6 +179,16 @@ bool PetRenderer::decode(PetExpression e) {
     if (ok) {
       // Corner pixel is the magenta key; look it up through the palette.
       key_ = s_palette[cache_[0]];
+      int opaque = 0;
+      for (int i = 0; i < PET_W * PET_H; i++) {
+        if (s_palette[cache_[i]] != key_) ++opaque;
+      }
+      Serial.printf("[render] decoded %s rows=%d idx0=%u key=%04X opaque=%d\n",
+                    petExpressionName(e), s_decodedRows, cache_[0], key_,
+                    opaque);
+      if (opaque == 0) {
+        Serial.println("[render] ERROR: frame is fully transparent");
+      }
     } else {
       Serial.printf("[render] decode failed: %s (%u bytes, rc=%d)\n", path,
                     (unsigned)size, decodeRc);
@@ -198,6 +233,12 @@ void PetRenderer::drawPet(PetExpression expression, int dx, int dy) {
       blitPetDirect(dx, dy);
     }
   } else {
+    static PetExpression lastFallback = PetExpression::Count;
+    if (lastFallback != expression) {
+      Serial.printf("[render] fallback pet for %s\n",
+                    petExpressionName(expression));
+      lastFallback = expression;
+    }
     drawFallbackPet(dx, dy);
   }
 }
@@ -213,6 +254,7 @@ void PetRenderer::blitPet(int dx, int dy) {
   const int x1 = min(PET_W, SCENE_W - px);
   if (x0 >= x1) return;
 
+  int written = 0;
   for (int s = 0; s < STRIPS; s++) {
     const int top = s * STRIP_H;
     const int y0 = max(py, max(top, 0));
@@ -242,8 +284,16 @@ void PetRenderer::blitPet(int dx, int dy) {
         const uint16_t p = s_palette[src[x]];
         if (p == key_) continue;
         row[x] = (uint16_t)((p << 8) | (p >> 8));
+        ++written;
       }
     }
+  }
+
+  static bool loggedBlit = false;
+  if (!loggedBlit) {
+    Serial.printf("[render] blit px=%d py=%d wrote=%d key=%04X\n", px, py,
+                  written, key_);
+    loggedBlit = true;
   }
 }
 
