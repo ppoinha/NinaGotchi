@@ -1,7 +1,9 @@
 #include "PetRenderer.h"
 
+#include <FS.h>
 #include <LittleFS.h>
 #include <PNGdec.h>
+#include <esp_heap_caps.h>
 #include <math.h>
 
 #include "Background.h"
@@ -9,23 +11,48 @@
 namespace {
 
 PNG s_png;
+fs::File s_file;              // PNGdec streams from LittleFS through this
 uint8_t* s_cache = nullptr;   // palette indices, one byte per pixel
 int s_cacheW = 0;
 int s_decodedRows = 0;
 uint16_t s_palette[256];      // RGB565 lookup for the current frame
 uint16_t s_ground = 0x4D69;   // current scene ground colour (contact shadow)
 
-// Reserved at compile time, not on the heap.  Once the two display strips and
-// the frame cache are allocated, the largest free block can be too fragmented
-// for even a 16 KB request, which is exactly what broke the sprite decode on
-// hardware.  A static buffer makes decoding independent of heap state; the
-// cost is ~17 KB of DRAM (still well under a third of the chip).
-uint8_t s_fileBuf[PetRenderer::FILE_BUF_BYTES];
+// Heap numbers that actually matter for malloc().  ESP.getFreeHeap() /
+// getMaxAllocHeap() use MALLOC_CAP_INTERNAL, which counts IRAM; IRAM is not
+// byte-addressable for malloc, so those two values overstate usable heap by
+// tens of KB and sent us chasing phantom "free" memory.
+uint32_t heap8() { return heap_caps_get_free_size(MALLOC_CAP_8BIT); }
+uint32_t max8() { return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT); }
 
-// PNGdec's callback is a plain C function.  Our sprites are 8-bit indexed PNGs,
-// so pPixels already holds one palette index per pixel.  Copying indices keeps
-// the cache at 38 KB instead of 76 KB for RGB565, which is what makes the frame
-// fit alongside the two display strips on a PSRAM-less ESP32.  The palette is
+// PNGdec file callbacks.  Decoding streams the file in 2 KB chunks straight
+// into PNGdec's own buffers, so the renderer needs no file buffer at all: no
+// 16 KB malloc, no static array stealing DRAM from the display strips.
+void* pngOpen(const char* filename, int32_t* size) {
+  s_file = LittleFS.open(filename, "r");
+  if (!s_file) return nullptr;
+  *size = (int32_t)s_file.size();
+  return &s_file;
+}
+
+void pngClose(void*) {
+  if (s_file) s_file.close();
+}
+
+int32_t pngRead(PNGFILE*, uint8_t* buf, int32_t len) {
+  if (!s_file) return 0;
+  return (int32_t)s_file.read(buf, (size_t)len);
+}
+
+int32_t pngSeek(PNGFILE*, int32_t pos) {
+  if (!s_file) return 0;
+  return (int32_t)s_file.seek((uint32_t)pos);
+}
+
+// PNGdec's draw callback is a plain C function.  Our sprites are 8-bit indexed
+// PNGs, so pPixels already holds one palette index per pixel.  Copying indices
+// keeps the cache at 38 KB instead of 76 KB for RGB565, which is what makes the
+// frame fit alongside the display strips on a PSRAM-less ESP32.  The palette is
 // converted to RGB565 once per frame on the first row.
 int pngDraw(PNGDRAW* pDraw) {
   if (pDraw->y == 0) {
@@ -70,10 +97,6 @@ uint16_t blend565(uint16_t a, uint16_t b, float t) {
 bool PetRenderer::begin(TFT_eSPI* tft) {
   tft_ = tft;
 
-  // The PNG read buffer is statically reserved (s_fileBuf) so decoding never
-  // depends on heap fragmentation.
-  fileBuf_ = s_fileBuf;
-
   // Two smaller allocations are far more reliable than one 124.8 KB block.
   // Start with the fewest strips and fall back to smaller ones if the heap is
   // too fragmented for all of them: on a real CYD two 62 KB strips failed even
@@ -92,9 +115,8 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
       strips_[i]->setColorDepth(16);
       if (strips_[i]->createSprite(SCENE_W, h) == nullptr) {
         Serial.printf(
-            "[render] strip %d/%d (%dx%d) failed: heap=%u maxAlloc=%u\n",
-            i + 1, count, SCENE_W, h, (unsigned)ESP.getFreeHeap(),
-            (unsigned)ESP.getMaxAllocHeap());
+            "[render] strip %d/%d (%dx%d) failed: heap8=%u max8=%u\n",
+            i + 1, count, SCENE_W, h, (unsigned)heap8(), (unsigned)max8());
         ok = false;
         break;
       }
@@ -114,8 +136,9 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
   }
   stripsOk_ = stripCount_ > 0;
 
-  // One palette-indexed frame: 38 KB instead of 76 KB for RGB565.  Even after
-  // the two 62 KB strips, the largest free block is ~69 KB, which fits this.
+  // One palette-indexed frame: 38 KB instead of 76 KB for RGB565.  The cache is
+  // the one unavoidable heap block; PNG files themselves are streamed, so no
+  // 16 KB file buffer competes with it.
   cache_ = (uint8_t*)malloc((size_t)PET_W * PET_H);
   if (!cache_) {
     Serial.printf("[render] pet frame cache allocation failed (%u bytes)\n",
@@ -154,10 +177,11 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
                 (int)PetExpression::Count);
 
   ready_ = true;
-  Serial.printf("[render] strips=%s (%dx%d rows) cache=%s assets=%s heap=%u maxAlloc=%u\n",
-                stripsOk_ ? "ok" : "FAIL", stripCount_, stripH_,
-                cache_ ? "ok" : "FAIL", assetsReady_ ? "ok" : "FAIL",
-                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+  Serial.printf(
+      "[render] strips=%s (%dx%d rows) cache=%s assets=%s heap8=%u max8=%u\n",
+      stripsOk_ ? "ok" : "FAIL", stripCount_, stripH_,
+      cache_ ? "ok" : "FAIL", assetsReady_ ? "ok" : "FAIL", (unsigned)heap8(),
+      (unsigned)max8());
   return ready_;
 }
 
@@ -167,44 +191,6 @@ bool PetRenderer::decode(PetExpression e) {
   char path[32];
   snprintf(path, sizeof(path), "/pet/%s.png", petExpressionName(e));
 
-  auto f = LittleFS.open(path, "r");
-  if (!f) {
-    Serial.printf("[render] cannot open %s\n", path);
-    failedFor_ = e;
-    failedAt_ = millis();
-    return false;
-  }
-  const size_t size = f.size();
-  if (size == 0 || size > 200000) {
-    Serial.printf("[render] invalid size %s (%u)\n", path, (unsigned)size);
-    f.close();
-    failedFor_ = e;
-    failedAt_ = millis();
-    return false;
-  }
-
-  // Prefer the reusable buffer; only fall back to a one-off allocation for a
-  // file larger than any current sprite.
-  bool ownedBuf = false;
-  uint8_t* buf = nullptr;
-  if (fileBuf_ && size <= FILE_BUF_BYTES) {
-    buf = fileBuf_;
-  } else {
-    buf = (uint8_t*)malloc(size);
-    ownedBuf = true;
-  }
-  if (!buf) {
-    Serial.printf("[render] no buffer %s (%u bytes) heap=%u maxAlloc=%u\n",
-                  path, (unsigned)size, (unsigned)ESP.getFreeHeap(),
-                  (unsigned)ESP.getMaxAllocHeap());
-    f.close();
-    failedFor_ = e;
-    failedAt_ = millis();
-    return false;
-  }
-  f.read(buf, size);
-  f.close();
-
   // Zero the cache so a short/corrupt frame cannot leave stale indices below
   // the decoded rows; the row counter rejects partial decodes outright.
   memset(cache_, 0, (size_t)PET_W * PET_H);
@@ -213,7 +199,7 @@ bool PetRenderer::decode(PetExpression e) {
   s_cache = cache_;
   s_cacheW = PET_W;
   bool ok = false;
-  int openRc = s_png.openRAM(buf, size, pngDraw);
+  int openRc = s_png.open(path, pngOpen, pngClose, pngRead, pngSeek, pngDraw);
   if (openRc == PNG_SUCCESS) {
     const int decodeRc = s_png.decode(nullptr, 0);
     ok = (decodeRc == PNG_SUCCESS && s_decodedRows >= PET_H);
@@ -225,25 +211,23 @@ bool PetRenderer::decode(PetExpression e) {
       for (int i = 0; i < PET_W * PET_H; i++) {
         if (s_palette[cache_[i]] != key_) ++opaque;
       }
-      Serial.printf("[render] decoded %s rows=%d idx0=%u key=%04X opaque=%d heap=%u\n",
-                    petExpressionName(e), s_decodedRows, cache_[0], key_,
-                    opaque, (unsigned)ESP.getFreeHeap());
+      Serial.printf(
+          "[render] decoded %s rows=%d idx0=%u key=%04X opaque=%d heap8=%u\n",
+          petExpressionName(e), s_decodedRows, cache_[0], key_, opaque,
+          (unsigned)heap8());
       if (opaque == 0) {
         Serial.println("[render] ERROR: frame is fully transparent");
       }
     } else {
-      Serial.printf("[render] decode failed: %s (%u bytes, rc=%d, rows=%d, heap=%u)\n",
-                    path, (unsigned)size, decodeRc, s_decodedRows,
-                    (unsigned)ESP.getFreeHeap());
+      Serial.printf(
+          "[render] decode failed: %s (rc=%d, rows=%d, heap8=%u)\n", path,
+          decodeRc, s_decodedRows, (unsigned)heap8());
     }
   } else {
-    Serial.printf("[render] openRAM failed: %s (%u bytes, rc=%d, heap=%u)\n", path,
-                  (unsigned)size, openRc, (unsigned)ESP.getFreeHeap());
+    if (s_file) s_file.close();
+    Serial.printf("[render] open failed: %s (rc=%d, heap8=%u)\n", path, openRc,
+                  (unsigned)heap8());
   }
-  // The reusable buffer must outlive blitPet(); only free a one-off overflow
-  // buffer.  Freeing fileBuf_ here would leave a dangling pointer and corrupt
-  // the heap on the next decode.
-  if (ownedBuf) free(buf);
 
   if (ok) {
     cached_ = e;
@@ -471,8 +455,9 @@ void PetRenderer::drawText(const char* text, int x, int y, uint8_t size,
 }
 
 void PetRenderer::logStatus() const {
-  Serial.printf("[render] heap=%u maxAlloc=%u strips=%s(%dx%d) assets=%s frame=%ums\n",
-                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(),
-                stripsOk_ ? "ok" : "FAIL", stripCount_, stripH_,
-                assetsReady_ ? "ok" : "FAIL", (unsigned)lastFrameMs_);
+  Serial.printf(
+      "[render] heap8=%u max8=%u strips=%s(%dx%d) assets=%s frame=%ums\n",
+      (unsigned)heap8(), (unsigned)max8(), stripsOk_ ? "ok" : "FAIL",
+      stripCount_, stripH_, assetsReady_ ? "ok" : "FAIL",
+      (unsigned)lastFrameMs_);
 }

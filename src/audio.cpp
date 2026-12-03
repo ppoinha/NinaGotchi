@@ -1,5 +1,6 @@
 #include "audio.h"
 #include <DFRobot_DF1201S.h>
+#include <esp_heap_caps.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -115,9 +116,9 @@ bool audio_begin() {
         Serial.println("DFPlayer initialized successfully.");
     } else {
         isInitialized = false;
-        Serial.printf("DFPlayer initialization failed (heap=%u maxAlloc=%u).\n",
-                      (unsigned)ESP.getFreeHeap(),
-                      (unsigned)ESP.getMaxAllocHeap());
+        Serial.printf("DFPlayer initialization failed (heap8=%u max8=%u).\n",
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     }
     
     return success;

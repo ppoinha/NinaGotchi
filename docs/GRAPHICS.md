@@ -63,18 +63,21 @@ Budget at runtime (no PSRAM):
 | ------------------------------ | ------- |
 | Playfield strips (total)      | 124,320 |
 | Decoded expression cache      |  38,528 |
-| PNG file buffer (static)      |  17,000 |
+| PNG file buffer               |       0 |
 | Heap needed by the rest of the app | remainder |
 
-The PNG file buffer is a compile-time `static` array rather than a heap block.
-That matters on real hardware: once the strips and the 38 KB cache are in place,
-the largest free block can still refuse a 16 KB `malloc`, and that exact failure
-left the pet invisible.  With a static buffer, sprite decoding needs **no heap at
-all** (PNGdec keeps its own line buffers in BSS).
+PNG data is **streamed** from LittleFS through PNGdec's file callbacks, so
+decoding needs no file buffer at all.  This matters on real hardware: once the
+strips and the 38 KB cache are in place, a 16 KB `malloc` can still fail, and
+that exact failure left the pet invisible.
 
-`PetRenderer::begin()` logs `heap`, `maxAlloc`, strip/cache/asset status at boot,
-and `loop()` logs frame time and heap every 30 s.  If an allocation fails the
-renderer degrades instead of crashing:
+`PetRenderer::begin()` logs `heap8`, `max8`, strip/cache/asset status at boot,
+and `loop()` logs frame time and heap every 30 s.  `heap8`/`max8` use
+`MALLOC_CAP_8BIT`, i.e. memory `malloc` can actually use.  (Arduino's
+`ESP.getFreeHeap()` / `getMaxAllocHeap()` use `MALLOC_CAP_INTERNAL`, which counts
+IRAM; IRAM is not byte-addressable for `malloc`, so those values overstate usable
+heap by tens of KB.)  If an allocation fails the renderer degrades instead of
+crashing:
 
 1. cache unavailable -> a procedural fallback pet is drawn;
 2. strips unavailable -> background and pet are drawn straight to the panel;
@@ -117,8 +120,7 @@ the cached one:
 
 ```
 LittleFS.open("/pet/<name>.png")
-  -> read into the static file buffer
-  -> png.openRAM(buf, size, pngDraw)
+  -> png.open(path, pngOpen, pngClose, pngRead, pngSeek, pngDraw)
   -> png.decode(nullptr, 0)
   -> png.close()
 ```
@@ -194,7 +196,7 @@ the interaction loop; the audio driver keeps running in its own FreeRTOS task.
 Serial output every 5 s:
 
 ```
-[loop] 20.0 fps  frame=34ms  heap=... maxAlloc=...
+[loop] 20.0 fps  frame=34ms  heap8=... max8=...
 ```
 
 Every 30 s the renderer also prints allocation/asset status.

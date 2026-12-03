@@ -3,6 +3,7 @@
 #include <SPI.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
+#include <esp_heap_caps.h>
 
 #include "audio.h"
 #include "graphics/AnimationManager.h"
@@ -611,10 +612,10 @@ void loop() {
   ++fpsFrames;
   if (now - fpsStart >= 5000) {
     const float fps = fpsFrames * 1000.0f / (now - fpsStart);
-    Serial.printf("[loop] %.1f fps  frame=%ums  heap=%u maxAlloc=%u\n", fps,
+    Serial.printf("[loop] %.1f fps  frame=%ums  heap8=%u max8=%u\n", fps,
                   (unsigned)renderer.lastFrameMs(),
-                  (unsigned)ESP.getFreeHeap(),
-                  (unsigned)ESP.getMaxAllocHeap());
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     fpsStart = now;
     fpsFrames = 0;
   }
