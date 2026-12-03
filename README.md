@@ -24,8 +24,9 @@ animated procedural scenes.  No 3D rendering and no PSRAM are required.
   sleep/wake, hungry moods, and the original MP3 cues.
 - **Learning Mode**: random letters and numbers with audio, a paper flashcard and
   the pet leaning out of the way.
-- **Car mini-game**: a chase-view dodge racer with touch steering, scrolling
-  perspective road, traffic, score and a session best.
+- **Arcade mini-games**: open the menu from the car tile for Race (chase-view
+  dodge racer), Breakout (touch paddle with advancing levels) and Whack-a-Mole
+  (tap the moles before the clock runs out).  Each game keeps a session best.
 - **CYD-friendly rendering**: two 259x120 sprite strips instead of a 124 KB
   framebuffer, magenta-keyed sprites in LittleFS, one decoded expression frame
   cached in RAM.
@@ -92,9 +93,15 @@ pipeline and memory budget.
 - **Spiral** – shake her: wobble, sweat drops, floating "Aghhhh !!!".
 - **1A / X** – toggle Learning Mode.  A random letter or number appears on a
   flashcard and its sound plays every 3 seconds.
-- **Little car** – open the race mini-game.  Touch the left or right half of the
-  playfield (the arrow buttons are the visual hint) to steer, dodge traffic, and
-  tap after a crash to retry.  Press the car again to return to Nina.
+- **GAMES (little car)** – open the arcade menu and pick a card:
+  - **Race** – touch the left or right half of the playfield (the arrow buttons
+    are the visual hint) to steer, dodge traffic, and tap after a crash to retry.
+  - **Breakout** – drag anywhere in the playfield to move the paddle; clear the
+    wall to advance to the next, harder level.
+  - **Whack-a-Mole** – tap the moles as they pop out of the holes; gold moles
+    are worth more.  The round lasts 45 seconds.
+  The **MENU** pill returns to the cards, and pressing **GAMES** again returns
+  to Nina.
 - **Tap anywhere** – wake her from sleep.
 
 After 5 minutes without touch the pet falls asleep (closed eyes, Zzz).  While
@@ -105,7 +112,11 @@ hungry she shows a sad face and a floating "Hungry..."; feeding clears it.
 ```
 src/
   main.cpp                  gameplay, layout, particles, touch
+  Arcade.h/.cpp             game menu, shared MENU button, game switching
+  ArcadeInput.h             playfield touch struct shared by the games
   RaceGame.h/.cpp           chase-view racing mini-game
+  BreakoutGame.h/.cpp       brick breaker with advancing levels
+  MoleGame.h/.cpp           whack-a-mole with touch hit tests
   audio.cpp/.h              DF1201S wrapper (unchanged behaviour)
   graphics/
     PetRenderer.h/.cpp      strips, PNG decode/cache, keyed blit, overlays
@@ -133,9 +144,9 @@ If `assets=FAIL`, run `pio run -e esp32dev -t uploadfs`.  The renderer tries
 2 strips first and increases the count until all fit; only if none can be
 created does it fall back to direct panel drawing (slower but functional).
 
-The racing mini-game reuses the same strips and frame pacer, and its vector cars
-and road allocate no extra heap, so the pet's memory layout is unchanged while
-racing.
+The arcade games reuse the same strips and frame pacer.  Road and cars, bricks,
+paddle and ball, and the mole grid are all vector-drawn, so they allocate no
+extra heap and the pet's memory layout is unchanged while playing.
 
 ## License
 

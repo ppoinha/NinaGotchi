@@ -9,7 +9,7 @@
 #include "graphics/AnimationManager.h"
 #include "graphics/Background.h"
 #include "graphics/PetRenderer.h"
-#include "RaceGame.h"
+#include "Arcade.h"
 
 // --- HARDWARE PINS ---------------------------------------------------------
 #define XPT2046_IRQ 36
@@ -39,9 +39,9 @@ static constexpr uint16_t C_PANEL_DARK = 0x1082;
 static constexpr uint16_t C_MUTED = 0x8410;
 
 // --- MODES & TIMING --------------------------------------------------------
-enum AppMode { PET_MODE, LEARNING_MODE, RACE_MODE };
+enum AppMode { PET_MODE, LEARNING_MODE, GAMES_MODE };
 AppMode currentAppMode = PET_MODE;
-AppMode modeBeforeRace = PET_MODE;
+AppMode modeBeforeGames = PET_MODE;
 
 const uint32_t SLEEP_THRESHOLD = 300000;    // 5 min of no touch -> sleep
 const uint32_t MOOD_INTERVAL = 10000;       // rotate the pet's idle expression
@@ -69,12 +69,14 @@ bool isFeeding = false;
 bool isSleeping = false;
 bool isHungry = false;
 
-// Racing input: the steer flags are refreshed on every touch poll, so they stay
-// responsive even between render frames.
-bool raceLeft = false;
-bool raceRight = false;
-bool raceTap = false;
-bool raceEntryHeld = false;  // the touch that opened the race must be released first
+// Arcade input: refreshed on every touch poll so a tap between two render
+// frames is still delivered to the games.
+bool arcadeTouched = false;
+bool arcadePressed = false;
+bool arcadeReleased = false;
+int arcadeX = 0;
+int arcadeY = 0;
+bool gameEntryHeld = false;  // the touch that opened the arcade must be released first
 int lastSidebarBtn = -1;
 
 // --- EXPRESSION MAPPING ----------------------------------------------------
@@ -186,14 +188,14 @@ void drawSidebar(int activeBtn) {
     tft.drawString(currentAppMode == LEARNING_MODE ? "X" : "1A", 30, cy);
   }
 
-  // 5. Race
+  // 5. Games
   drawCarIcon(tft, 30, 4 * SIDEBAR_BTN_H + iconY, activeBtn == 5);
 
   tft.setTextDatum(MC_DATUM);
   tft.setTextSize(1);
   const char* labels[5] = {"PET", "FEED", "SHAKE",
                            currentAppMode == LEARNING_MODE ? "PET" : "LEARN",
-                           "RACE"};
+                           "GAMES"};
   for (int i = 0; i < SIDEBAR_BTN_COUNT; i++) {
     const int y = i * SIDEBAR_BTN_H;
     tft.setTextColor(activeBtn == i + 1 ? iconDark : 0xC618);
@@ -364,7 +366,22 @@ void drawFeeding(uint32_t now) {
 }
 
 // --- TOUCH / GAME STATE ----------------------------------------------------
-void handleRaceTouch(uint32_t now) {
+void leaveArcade(uint32_t now) {
+  currentAppMode = (modeBeforeGames == GAMES_MODE) ? PET_MODE : modeBeforeGames;
+  lastTouchTime = now;
+  lastMoodChange = now;
+  lastBackgroundChange = now;
+  lastValueChange = now;
+  arcadeTouched = false;
+  arcadePressed = false;
+  arcadeReleased = false;
+  tft.fillRect(SIDEBAR_W, 0, SCREEN_WIDTH - SIDEBAR_W, SCREEN_HEIGHT,
+               TFT_BLACK);
+  setSidebar(0);
+  Serial.println("[arcade] exit");
+}
+
+void handleGamesTouch(uint32_t now) {
   static bool wasTouching = false;
 
   if (touch.touched()) {
@@ -375,47 +392,34 @@ void handleRaceTouch(uint32_t now) {
     const int tx = map(p.x, 200, 3700, 0, SCREEN_WIDTH);
     const int ty = map(p.y, 240, 3800, 0, SCREEN_HEIGHT);
 
-    raceLeft = raceRight = false;
+    arcadeTouched = false;
 
     if (tx < SIDEBAR_W) {
       if (ty >= 4 * SIDEBAR_BTN_H) {
-        // The same press that opened the race must be released before the
+        // The same press that opened the arcade must be released before the
         // button will close it again.
-        if (!raceEntryHeld) {
-          raceEntryHeld = true;  // suppress re-entry until this touch ends
-          currentAppMode = (modeBeforeRace == RACE_MODE) ? PET_MODE
-                                                        : modeBeforeRace;
-          lastTouchTime = now;
-          lastMoodChange = now;
-          lastBackgroundChange = now;
-          lastValueChange = now;
-          raceLeft = raceRight = false;
-          tft.fillRect(SIDEBAR_W, 0, SCREEN_WIDTH - SIDEBAR_W, SCREEN_HEIGHT,
-                       TFT_BLACK);
-          setSidebar(0);
-          Serial.println("[race] exit");
+        if (!gameEntryHeld) {
+          gameEntryHeld = true;  // suppress re-entry until this touch ends
+          leaveArcade(now);
         }
       } else {
         setSidebar(5);
       }
     } else {
-      // Anywhere in the playfield steers by half; the arrow buttons at the
-      // bottom are the visual affordance.
-      const int sx = tx - SIDEBAR_W;
-      if (sx < (SCREEN_WIDTH - SIDEBAR_W) / 2) {
-        raceLeft = true;
-      } else {
-        raceRight = true;
-      }
-      if (!wasTouching) raceTap = true;
+      arcadeX = tx - SIDEBAR_W;
+      arcadeY = ty;
+      arcadeTouched = true;
+      // A fresh touch-down is a tap; only report it once per contact.
+      if (!wasTouching) arcadePressed = true;
       setSidebar(5);
     }
     wasTouching = true;
   } else {
+    if (wasTouching) arcadeReleased = true;
     wasTouching = false;
-    raceEntryHeld = false;
-    raceLeft = raceRight = false;
-    setSidebar(currentAppMode == RACE_MODE ? 5 : 0);
+    gameEntryHeld = false;
+    arcadeTouched = false;
+    setSidebar(currentAppMode == GAMES_MODE ? 5 : 0);
   }
 }
 
@@ -430,7 +434,7 @@ void handlePetTouch(uint32_t now) {
     wasDizzy = false;
     wasFeeding = false;
     modeHeld = false;
-    raceEntryHeld = false;
+    gameEntryHeld = false;
     setSidebar(0);
     return;
   }
@@ -485,32 +489,33 @@ void handlePetTouch(uint32_t now) {
     }
     setSidebar(4);
   } else {
-    if (!raceEntryHeld) {
-      raceEntryHeld = true;
-      modeBeforeRace = currentAppMode;
-      currentAppMode = RACE_MODE;
+    if (!gameEntryHeld) {
+      gameEntryHeld = true;
+      modeBeforeGames = currentAppMode;
+      currentAppMode = GAMES_MODE;
       isPetting = false;
       isDizzy = false;
       isFeeding = false;
       isSleeping = false;
       isHungry = false;
-      raceLeft = raceRight = false;
-      raceTap = false;
+      arcadeTouched = false;
+      arcadePressed = false;
+      arcadeReleased = false;
       tft.fillRect(SIDEBAR_W, 0, SCREEN_WIDTH - SIDEBAR_W, SCREEN_HEIGHT,
                    TFT_BLACK);
       audio_stop();
-      race::start(now);
+      arcade::start(now);
       setSidebar(5);
-      Serial.println("[race] start");
-      return;  // the race branch of loop() takes over on the next pass
+      Serial.println("[arcade] start");
+      return;  // the arcade branch of loop() takes over on the next pass
     }
     setSidebar(5);
   }
 }
 
 void handleTouch(uint32_t now) {
-  if (currentAppMode == RACE_MODE) {
-    handleRaceTouch(now);
+  if (currentAppMode == GAMES_MODE) {
+    handleGamesTouch(now);
   } else {
     handlePetTouch(now);
   }
@@ -663,10 +668,18 @@ void loop() {
   if (pk > 6.0f) pk = 6.0f;
   lastFrame = now;
 
-  if (currentAppMode == RACE_MODE) {
+  if (currentAppMode == GAMES_MODE) {
+    arcade::Input in;
+    in.touched = arcadeTouched;
+    in.pressed = arcadePressed;
+    in.released = arcadeReleased;
+    in.x = arcadeX;
+    in.y = arcadeY;
+
     renderer.markFrameStart();
-    race::update(now, renderer, raceLeft, raceRight, raceTap);
-    raceTap = false;
+    arcade::update(now, renderer, in);
+    arcadePressed = false;
+    arcadeReleased = false;
     renderer.endFrame();
     logFrameStats(now);
     return;

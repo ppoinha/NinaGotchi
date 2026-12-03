@@ -186,24 +186,58 @@ The 20-slot mood table intentionally maps the first five slots to the old face
 renderer's special cases (happy / serious / sad / surprised / glitchy) because the
 mood-3 sound cue (`onorain.mp3`) is part of the original personality.
 
-## Racing mini-game
+## Arcade mini-games
 
-The fifth sidebar button (little car icon) opens a chase-view racer.  It is not a
-second renderer: it calls the same `PetRenderer` interface as the pet.
+The fifth sidebar button (little car icon, labelled `GAMES`) opens an arcade
+menu with three cards.  The shell (`src/Arcade.cpp`) and all three games use the
+same `PetRenderer` interface as the pet; there is no second renderer.
 
-- `clearScene()` fills the existing strips (or the panel in direct mode).
-- The sky, hills, perspective road, rumble strips, centre line, roadside trees
-  and cars are drawn with `fillRect`, `fillTriangle`, `fillEllipse`,
-  `fillSmoothCircle` and `fillRoundRect`.
-- Cars are vector-drawn rear views (body, cabin, rear window, tail lights,
-  plate, player rear wing) scaled by a simple perspective factor, so they cost
-  no sprite memory and stay crisp at every distance.
-- Touch steering uses the left/right halves of the playfield, with arrow buttons
-  at the bottom as the visual affordance.  A fresh touch after a crash retries.
+- `clearScene()` fills the existing strips (or the panel in direct mode), so a
+  game frame never allocates a framebuffer.
+- Every game draws its own background and HUD with `fillRect`, `fillTriangle`,
+  `fillEllipse`, `fillSmoothCircle` and `fillRoundRect`.
+- The shared **MENU** pill at the top-right returns to the cards.  The sidebar
+  `GAMES` tile returns all the way to the pet (or Learning Mode).
+- Input is a small `arcade::Input` struct with playfield coordinates, a held
+  flag, and fresh press/release edges.  `src/main.cpp` polls touch every pass,
+  so taps shorter than one 50 ms frame are still delivered.
 
-Because the game reuses the two display strips and the pet frame cache, the memory
-budget above does not change.  The race obeys the same 50 ms frame pacer and
-prints the same `[loop]` diagnostics.  Entering the race stops any pet MP3; the
+### Race
+
+`src/RaceGame.cpp` is the original chase-view racer.  Sky, hills, perspective
+road, rumble strips, centre line, roadside trees and traffic are vector-drawn.
+Cars are rear views (body, cabin, rear window, tail lights, plate, player rear
+wing) scaled by a simple perspective factor, so they cost no sprite memory and
+stay crisp at every distance.  Touch the left/right half of the playfield to
+steer; a fresh tap after a crash retries.
+
+### Breakout
+
+`src/BreakoutGame.cpp` is a 7-column brick breaker.
+
+- The paddle follows the finger directly; the bounce angle depends on where the
+  ball lands, so the player can aim.
+- The ball moves in small substeps (at most 8 ms each) to prevent tunnelling
+  through 9 px bricks at the highest speed.
+- Level 1 starts with three full rows.  Later levels add rows, holes, a pyramid
+  pattern, then shifting gaps, while ball speed rises from 170 to 260 px/s.
+- Clearing a wall awards a bonus and advances automatically after a short
+  overlay.  Three lives, score/best, and tap-to-retry after game over.
+
+### Whack-a-Mole
+
+`src/MoleGame.cpp` uses a 3x3 grid of holes.
+
+- Moles rise, hold, and retract on a time curve; tap hits are tested against a
+  rectangle around the visible mole, not just the hole.
+- Spawn interval and hold time tighten as the 45-second round progresses.
+- Normal moles are worth 10, gold moles (about 1 in 7) are worth 30.
+- Hits show a starburst, crossed eyes and a floating score; the game-over card
+  shows the score and session best.
+
+Because the games reuse the two display strips and the pet frame cache, the
+memory budget above does not change.  They obey the same 50 ms frame pacer and
+print the same `[loop]` diagnostics.  Entering the arcade stops any pet MP3; the
 DF1201S task keeps running normally.
 
 ## Frame pacing
@@ -243,6 +277,8 @@ keep those hitches rare.
 - [ ] On hardware: confirm `[render] strips=ok (...) cache=ok assets=ok`.
 - [ ] On hardware: measure `[loop]` FPS and `frame` time; target >= 15 FPS.
 - [ ] On hardware: touch while petting/feeding/shaking and while sleeping.
-- [ ] On hardware: open the race from the car button, steer with both halves,
-      crash/retry, then return to the pet.
+- [ ] On hardware: open GAMES, play all three cards, return with MENU, then
+      press GAMES again to get back to the pet.
+- [ ] On hardware: race steering/retry, Breakout paddle and level advance, and
+      Whack-a-Mole taps all register at the expected spots.
 - [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

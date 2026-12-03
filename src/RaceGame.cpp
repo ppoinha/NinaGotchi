@@ -340,9 +340,10 @@ void drawHud(PetRenderer& r) {
   r.drawText(buf, CX, 9, 1, C_TEXT_SHADOW);
   r.drawText(buf, CX - 1, 8, 1, C_UI_TEXT);
 
+  // Kept clear of the top-right MENU pill added by the arcade shell.
   snprintf(buf, sizeof(buf), "B %05lu", (unsigned long)best_);
-  r.drawText(buf, W - 40, 9, 1, C_TEXT_SHADOW);
-  r.drawText(buf, W - 41, 8, 1, C_UI_TEXT);
+  r.drawText(buf, 191, 9, 1, C_TEXT_SHADOW);
+  r.drawText(buf, 190, 8, 1, C_UI_TEXT);
 }
 
 void drawSteerButton(PetRenderer& r, int x, int y, int w, int h, bool pressed,
@@ -442,8 +443,6 @@ void spawnCar() {
 void crash(uint32_t now) {
   gameOver_ = true;
   gameOverAt_ = now;
-  newBest_ = score_ > best_;
-  if (newBest_) best_ = score_;
 }
 
 }  // namespace
@@ -484,6 +483,11 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right, bool tapped) {
 
     scroll_ += dt * speed_ / 70.0f;
     score_ += (uint32_t)(speed_ * dt * 0.9f);
+    // Keep the menu's best score honest even if the player leaves mid-run.
+    if (score_ > best_) {
+      best_ = score_;
+      newBest_ = true;
+    }
 
     if (now - lastSpawn_ >= nextSpawnMs_) {
       spawnCar();
@@ -548,5 +552,7 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right, bool tapped) {
   drawSteerButtons(r, left, right);
   if (gameOver_) drawGameOver(r);
 }
+
+uint32_t best() { return best_; }
 
 }  // namespace race
