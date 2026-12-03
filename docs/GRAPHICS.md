@@ -40,18 +40,22 @@ Each strip is drawn independently and pushed atomically.  The seam falls in the
 middle of the pet, but both strips are updated from the same scene graph every
 frame, so there is no visible tear.
 
-The decoded pet frame is cached separately:
+The decoded pet frame is cached separately as 8-bit palette indices:
 
 ```
-176 * 216 * 2 = 76,032 bytes
+176 * 216 * 1 = 38,016 bytes   + 256 * 2 palette bytes
 ```
+
+An RGB565 cache would be 76 KB, which does **not** fit: after the two strips the
+largest free heap block is only about 69 KB.  The source sprites are 8-bit
+indexed PNGs, so keeping the index byte per pixel is lossless.
 
 Budget at runtime (no PSRAM):
 
 | Allocation                     | Bytes   |
 | ------------------------------ | ------- |
 | 2 x playfield strip           | 124,320 |
-| Decoded expression cache      |  76,032 |
+| Decoded expression cache      |  38,528 |
 | PNG file buffer (temporary)   | ~16,000 |
 | Heap needed by the rest of the app | remainder |
 
@@ -103,21 +107,26 @@ LittleFS.open("/pet/<name>.png")
   -> read into a heap buffer
   -> png.openRAM(buf, size, pngDraw)
   -> png.decode(nullptr, 0)
-  -> png.getLineAsRGB565(..., PNG_RGB565_LITTLE_ENDIAN, opaque)
   -> png.close(), free(buf)
 ```
 
-`pngDraw()` copies each decoded row into the frame cache.  The cache holds native
-little-endian RGB565.  `TFT_eSprite` stores sprite pixels byte-swapped, so the
-blitter writes:
+`pngDraw()` verifies the frame is 8-bit indexed and copies `pDraw->pPixels`
+(palette indices) straight into the cache.  On the first row it converts the
+PNG's RGB triplets into a 256-entry RGB565 lookup table.  The blitter then does:
 
 ```cpp
+const uint16_t p = palette[index];
+if (p == key) continue;
 row[x] = (p << 8) | (p >> 8);
 ```
 
-while skipping pixels equal to the magenta key (`0xF81F`, read from the decoded
-frame's corner).  This is the same hand-compositing approach used by
-Giraffegotchi; the `TFT_eSprite` transparent `pushSprite` overload is avoided.
+The byte swap is needed because `TFT_eSprite` stores pixels byte-swapped while
+the palette table is native RGB565.  Pixels equal to the magenta key (`0xF81F`,
+looked up from the decoded frame's corner) are skipped.  This hand compositing
+avoids the unreliable `TFT_eSprite` transparent `pushSprite` overload.
+
+If the strips are unavailable the renderer expands the indexed cache one row at
+a time and pushes it directly to the panel (slower, but only a fallback).
 
 The contact shadow (three blended ellipses) is painted into the lower strip
 before the pet, using the current scene's ground colour, so the character reads

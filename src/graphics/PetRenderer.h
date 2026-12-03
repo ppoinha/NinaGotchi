@@ -11,10 +11,13 @@
 // above the ESP32's usual largest free block.  Two 259x120 strips are ~62 KB
 // each and fit comfortably without PSRAM.
 //
-// Sprites live in LittleFS (data/pet/*.png), are decoded on demand with PNGdec,
-// cached as one RGB565 frame, and composited into the strips with the magenta
-// key (0xF81F).  If the sprites or an allocation are unavailable the renderer
-// degrades to direct panel drawing instead of going blank.
+// Sprites live in LittleFS (data/pet/*.png) as 8-bit indexed PNGs, are decoded
+// on demand with PNGdec, and cached as one palette-indexed frame.  The cache is
+// PET_W * PET_H bytes (38 KB) plus a 256-entry RGB565 lookup; a full RGB565
+// cache would be 76 KB and does not fit in the largest free heap block once the
+// display strips are allocated.  Compositing uses the magenta key (0xF81F).
+// If the sprites or an allocation are unavailable the renderer degrades to
+// direct panel drawing instead of going blank.
 class PetRenderer {
  public:
   static constexpr int SCENE_X = 61;   // right of the 60 px sidebar
@@ -73,8 +76,8 @@ class PetRenderer {
   bool ready_ = false;
   bool assetsReady_ = false;
 
-  uint16_t* cache_ = nullptr;       // one decoded frame, PET_W * PET_H
-  uint16_t key_ = 0;                // magenta key, read from the decoded frame
+  uint8_t* cache_ = nullptr;        // one decoded frame, PET_W * PET_H indices
+  uint16_t key_ = 0;                // magenta key, from the decoded frame's corner
   PetExpression cached_ = PetExpression::Count;
   PetExpression failedFor_ = PetExpression::Count;
   bool cachedOk_ = false;

@@ -9,22 +9,36 @@
 namespace {
 
 PNG s_png;
-uint16_t* s_cache = nullptr;
+uint8_t* s_cache = nullptr;   // palette indices, one byte per pixel
 int s_cacheW = 0;
+int s_decodedRows = 0;
+uint16_t s_palette[256];      // RGB565 lookup for the current frame
 uint16_t s_ground = 0x4D69;   // current scene ground colour (contact shadow)
 
-// PNGdec's callback is a plain C function; it writes each decoded row into the
-// shared frame cache.  The cache keeps PNG's little-endian RGB565 bytes and the
-// blitter swaps them into the sprite's native order — the same trick the
-// giraffegotchi compositing band uses.
+// PNGdec's callback is a plain C function.  Our sprites are 8-bit indexed PNGs,
+// so pPixels already holds one palette index per pixel.  Copying indices keeps
+// the cache at 38 KB instead of 76 KB for RGB565, which is what makes the frame
+// fit alongside the two display strips on a PSRAM-less ESP32.  The palette is
+// converted to RGB565 once per frame on the first row.
 int pngDraw(PNGDRAW* pDraw) {
+  if (pDraw->iPixelType != PNG_PIXEL_INDEXED || pDraw->iBpp != 8) return 0;
   if (pDraw->iWidth > PetRenderer::PET_W) return 0;
-  uint16_t line[PetRenderer::PET_W];
-  s_png.getLineAsRGB565(pDraw, line, PNG_RGB565_LITTLE_ENDIAN, 0xffffffff);
-  if (pDraw->y < PetRenderer::PET_H) {
-    const int w = (pDraw->iWidth < s_cacheW) ? pDraw->iWidth : s_cacheW;
-    memcpy(&s_cache[pDraw->y * s_cacheW], line, w * sizeof(uint16_t));
+  if (pDraw->y < 0 || pDraw->y >= PetRenderer::PET_H) return 1;
+
+  if (pDraw->y == 0 && pDraw->pPalette) {
+    const uint8_t* pal = pDraw->pPalette;
+    for (int i = 0; i < 256; i++) {
+      const uint8_t r = pal[i * 3 + 0];
+      const uint8_t g = pal[i * 3 + 1];
+      const uint8_t b = pal[i * 3 + 2];
+      s_palette[i] = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) |
+                                (b >> 3));
+    }
   }
+
+  const int w = (pDraw->iWidth < s_cacheW) ? pDraw->iWidth : s_cacheW;
+  memcpy(&s_cache[pDraw->y * s_cacheW], pDraw->pPixels, w);
+  ++s_decodedRows;
   return 1;
 }
 
@@ -70,9 +84,12 @@ bool PetRenderer::begin(TFT_eSPI* tft) {
     }
   }
 
-  cache_ = (uint16_t*)malloc((size_t)PET_W * PET_H * sizeof(uint16_t));
+  // One palette-indexed frame: 38 KB instead of 76 KB for RGB565.  Even after
+  // the two 62 KB strips, the largest free block is ~69 KB, which fits this.
+  cache_ = (uint8_t*)malloc((size_t)PET_W * PET_H);
   if (!cache_) {
-    Serial.println("[render] pet frame cache allocation failed");
+    Serial.printf("[render] pet frame cache allocation failed (%u bytes)\n",
+                  (unsigned)(PET_W * PET_H));
   }
 
   // The filesystem is normally mounted by setup(); mounting again is harmless
@@ -121,9 +138,10 @@ bool PetRenderer::decode(PetExpression e) {
   f.read(buf, size);
   f.close();
 
-  // Start from the transparency key so a shorter/corrupt frame cannot leave
-  // stale pixels below the decoded rows.
-  for (int i = 0; i < PET_W * PET_H; i++) cache_[i] = 0xF81F;
+  // Zero the cache so a short/corrupt frame cannot leave stale indices below
+  // the decoded rows; the row counter rejects partial decodes outright.
+  memset(cache_, 0, (size_t)PET_W * PET_H);
+  s_decodedRows = 0;
 
   s_cache = cache_;
   s_cacheW = PET_W;
@@ -131,10 +149,11 @@ bool PetRenderer::decode(PetExpression e) {
   int openRc = s_png.openRAM(buf, size, pngDraw);
   if (openRc == PNG_SUCCESS) {
     const int decodeRc = s_png.decode(nullptr, 0);
-    ok = (decodeRc == PNG_SUCCESS);
+    ok = (decodeRc == PNG_SUCCESS && s_decodedRows >= PET_H);
     s_png.close();
     if (ok) {
-      key_ = cache_[0];  // corner pixel is the opaque magenta key
+      // Corner pixel is the magenta key; look it up through the palette.
+      key_ = s_palette[cache_[0]];
     } else {
       Serial.printf("[render] decode failed: %s (%u bytes, rc=%d)\n", path,
                     (unsigned)size, decodeRc);
@@ -217,10 +236,10 @@ void PetRenderer::blitPet(int dx, int dy) {
     if (!dst) continue;
 
     for (int sy = y0; sy < y1; sy++) {
-      const uint16_t* src = &cache_[(sy - py) * PET_W + x0];
+      const uint8_t* src = &cache_[(sy - py) * PET_W + x0];
       uint16_t* row = &dst[(sy - top) * SCENE_W + px + x0];
       for (int x = 0; x < x1 - x0; x++) {
-        const uint16_t p = src[x];
+        const uint16_t p = s_palette[src[x]];
         if (p == key_) continue;
         row[x] = (uint16_t)((p << 8) | (p >> 8));
       }
@@ -237,9 +256,17 @@ void PetRenderer::blitPetDirect(int dx, int dy) {
                     blend565(s_ground, 0x0000, 0.12f));
   tft_->fillEllipse(px + PET_W / 2, groundY, 38, 7,
                     blend565(s_ground, 0x0000, 0.20f));
+
+  // Direct mode has no framebuffer, so expand one indexed row at a time.  It is
+  // slower than the strip path but only used when the strips failed to allocate.
+  uint16_t row[PET_W];
   const bool sw = tft_->getSwapBytes();
   tft_->setSwapBytes(true);
-  tft_->pushImage(px, py, PET_W, PET_H, cache_, key_);
+  for (int y = 0; y < PET_H; y++) {
+    const uint8_t* src = &cache_[y * PET_W];
+    for (int x = 0; x < PET_W; x++) row[x] = s_palette[src[x]];
+    tft_->pushImage(px, py + y, PET_W, 1, row, key_);
+  }
   tft_->setSwapBytes(sw);
 }
 

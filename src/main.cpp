@@ -500,6 +500,10 @@ void loop() {
   static uint32_t lastStats = 0;
 
   const uint32_t now = millis();
+  if (fpsStart == 0) {  // first pass: don't measure the setup/audio time
+    fpsStart = now;
+    lastStats = now;
+  }
   audio_loop();
 
   // Poll input every pass so touch stays responsive even while the renderer is
