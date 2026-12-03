@@ -186,6 +186,26 @@ The 20-slot mood table intentionally maps the first five slots to the old face
 renderer's special cases (happy / serious / sad / surprised / glitchy) because the
 mood-3 sound cue (`onorain.mp3`) is part of the original personality.
 
+## Racing mini-game
+
+The fifth sidebar button (little car icon) opens a chase-view racer.  It is not a
+second renderer: it calls the same `PetRenderer` interface as the pet.
+
+- `clearScene()` fills the existing strips (or the panel in direct mode).
+- The sky, hills, perspective road, rumble strips, centre line, roadside trees
+  and cars are drawn with `fillRect`, `fillTriangle`, `fillEllipse`,
+  `fillSmoothCircle` and `fillRoundRect`.
+- Cars are vector-drawn rear views (body, cabin, rear window, tail lights,
+  plate, player rear wing) scaled by a simple perspective factor, so they cost
+  no sprite memory and stay crisp at every distance.
+- Touch steering uses the left/right halves of the playfield, with arrow buttons
+  at the bottom as the visual affordance.  A fresh touch after a crash retries.
+
+Because the game reuses the two display strips and the pet frame cache, the memory
+budget above does not change.  The race obeys the same 50 ms frame pacer and
+prints the same `[loop]` diagnostics.  Entering the race stops any pet MP3; the
+DF1201S task keeps running normally.
+
 ## Frame pacing
 
 `loop()` polls touch every pass, then renders at most once per `FRAME_MS` (50 ms,
@@ -223,4 +243,6 @@ keep those hitches rare.
 - [ ] On hardware: confirm `[render] strips=ok (...) cache=ok assets=ok`.
 - [ ] On hardware: measure `[loop]` FPS and `frame` time; target >= 15 FPS.
 - [ ] On hardware: touch while petting/feeding/shaking and while sleeping.
+- [ ] On hardware: open the race from the car button, steer with both halves,
+      crash/retry, then return to the pet.
 - [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

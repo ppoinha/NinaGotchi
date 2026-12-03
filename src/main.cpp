@@ -9,6 +9,7 @@
 #include "graphics/AnimationManager.h"
 #include "graphics/Background.h"
 #include "graphics/PetRenderer.h"
+#include "RaceGame.h"
 
 // --- HARDWARE PINS ---------------------------------------------------------
 #define XPT2046_IRQ 36
@@ -30,14 +31,17 @@ AnimationManager anim;
 
 // --- SIDEBAR ---------------------------------------------------------------
 static constexpr int SIDEBAR_W = 60;
+static constexpr int SIDEBAR_BTN_COUNT = 5;
+static constexpr int SIDEBAR_BTN_H = SCREEN_HEIGHT / SIDEBAR_BTN_COUNT;
 static constexpr uint16_t C_ACCENT = 0xFC18;   // warm pink
 static constexpr uint16_t C_PANEL = 0x18E3;
 static constexpr uint16_t C_PANEL_DARK = 0x1082;
 static constexpr uint16_t C_MUTED = 0x8410;
 
 // --- MODES & TIMING --------------------------------------------------------
-enum AppMode { PET_MODE, LEARNING_MODE };
+enum AppMode { PET_MODE, LEARNING_MODE, RACE_MODE };
 AppMode currentAppMode = PET_MODE;
+AppMode modeBeforeRace = PET_MODE;
 
 const uint32_t SLEEP_THRESHOLD = 300000;    // 5 min of no touch -> sleep
 const uint32_t MOOD_INTERVAL = 10000;       // rotate the pet's idle expression
@@ -64,6 +68,14 @@ bool isDizzy = false;
 bool isFeeding = false;
 bool isSleeping = false;
 bool isHungry = false;
+
+// Racing input: the steer flags are refreshed on every touch poll, so they stay
+// responsive even between render frames.
+bool raceLeft = false;
+bool raceRight = false;
+bool raceTap = false;
+bool raceEntryHeld = false;  // the touch that opened the race must be released first
+int lastSidebarBtn = -1;
 
 // --- EXPRESSION MAPPING ----------------------------------------------------
 // The 20-slot idle personality table maps the old random-mood counter onto the
@@ -105,66 +117,96 @@ void drawHeartShape(TFT_eSPI& g, int x, int y, int size, uint16_t color) {
                  color);
 }
 
-void drawSidebar(int activeBtn) {
-  // A subtle vertical gradient keeps the dark column from looking flat.  Only
-  // redrawn when the active button changes, so this never costs frame time.
-  for (int y = 0; y < SCREEN_HEIGHT; y += 4) {
-    const uint16_t c = (y < 120) ? C_PANEL : C_PANEL_DARK;
-    tft.drawFastHLine(0, y, SIDEBAR_W, c);
-    tft.drawFastHLine(0, y + 1, SIDEBAR_W, c);
-    tft.drawFastHLine(0, y + 2, SIDEBAR_W, c);
-    tft.drawFastHLine(0, y + 3, SIDEBAR_W, c);
-  }
+// Little rear-view car used as the race button icon.
+void drawCarIcon(TFT_eSPI& g, int cx, int cy, bool active) {
+  const uint16_t body = active ? TFT_BLACK : 0x2D7F;
+  const uint16_t roof = active ? TFT_BLACK : 0x1A5F;
+  const uint16_t glass = active ? 0x4208 : 0x18E3;
+  const uint16_t tire = TFT_BLACK;
 
-  for (int i = 0; i < 4; i++) {
-    const int y = i * 60;
-    const uint16_t bg = (i < 2) ? C_PANEL : C_PANEL_DARK;
+  g.fillRect(cx - 12, cy + 4, 5, 6, tire);
+  g.fillRect(cx + 7, cy + 4, 5, 6, tire);
+  g.fillSmoothRoundRect(cx - 13, cy - 3, 26, 10, 3, body);
+  g.fillSmoothRoundRect(cx - 9, cy - 11, 18, 10, 3, roof);
+  g.fillSmoothRoundRect(cx - 7, cy - 9, 14, 5, 2, glass);
+  g.fillRect(cx - 11, cy + 1, 4, 2, TFT_RED);
+  g.fillRect(cx + 7, cy + 1, 4, 2, TFT_RED);
+}
+
+void drawSidebar(int activeBtn) {
+  // Two subtle panels keep the dark column from looking flat.  Only redrawn
+  // when the active button changes, so this never costs frame time.
+  tft.fillRect(0, 0, SIDEBAR_W, 3 * SIDEBAR_BTN_H, C_PANEL);
+  tft.fillRect(0, 3 * SIDEBAR_BTN_H, SIDEBAR_W,
+               SCREEN_HEIGHT - 3 * SIDEBAR_BTN_H, C_PANEL_DARK);
+
+  for (int i = 0; i < SIDEBAR_BTN_COUNT; i++) {
+    const int y = i * SIDEBAR_BTN_H;
+    const uint16_t bg = (i < 3) ? C_PANEL : C_PANEL_DARK;
     if (activeBtn == i + 1) {
-      tft.fillSmoothRoundRect(4, y + 4, 52, 52, 12, C_ACCENT);
+      tft.fillSmoothRoundRect(5, y + 2, 50, 34, 11, C_ACCENT);
     } else {
-      tft.drawSmoothRoundRect(4, y + 4, 12, 10, 52, 52, C_MUTED, bg);
+      tft.drawSmoothRoundRect(5, y + 2, 11, 9, 50, 34, C_MUTED, bg);
     }
   }
 
   const uint16_t iconDark = TFT_BLACK;
   const uint16_t iconLight = TFT_WHITE;
+  const int iconY = 18;  // offset inside each 48 px tile
 
   // 1. Pet / affection
-  drawHeartShape(tft, 30, 22, 9,
-                 activeBtn == 1 ? iconDark : TFT_RED);
+  drawHeartShape(tft, 30, iconY, 8, activeBtn == 1 ? iconDark : TFT_RED);
+
   // 2. Feed
-  tft.fillSmoothCircle(30, 82, 13, activeBtn == 2 ? iconDark : 0x9B24);
-  tft.fillCircle(25, 78, 2, activeBtn == 2 ? C_ACCENT : TFT_BLACK);
-  tft.fillCircle(34, 84, 2, activeBtn == 2 ? C_ACCENT : TFT_BLACK);
-  tft.fillCircle(27, 88, 2, activeBtn == 2 ? C_ACCENT : TFT_BLACK);
+  {
+    const int cy = SIDEBAR_BTN_H + iconY;
+    tft.fillSmoothCircle(30, cy, 11, activeBtn == 2 ? iconDark : 0x9B24);
+    tft.fillCircle(26, cy - 4, 2, activeBtn == 2 ? C_ACCENT : TFT_BLACK);
+    tft.fillCircle(34, cy + 2, 2, activeBtn == 2 ? C_ACCENT : TFT_BLACK);
+    tft.fillCircle(27, cy + 6, 2, activeBtn == 2 ? C_ACCENT : TFT_BLACK);
+  }
+
   // 3. Shake
   {
-    const uint16_t c = activeBtn == 3 ? iconDark : TFT_WHITE;
-    const uint16_t bg = C_PANEL_DARK;
-    tft.drawSmoothArc(30, 142, 15, 13, 0, 270, c, bg);
-    tft.drawSmoothArc(30, 142, 8, 6, 90, 360, c, bg);
-    tft.drawFastHLine(30, 130, 10, c);
+    const int cy = 2 * SIDEBAR_BTN_H + iconY;
+    const uint16_t c = activeBtn == 3 ? iconDark : iconLight;
+    const uint16_t bg = C_PANEL;
+    tft.drawSmoothArc(30, cy, 13, 11, 0, 270, c, bg);
+    tft.drawSmoothArc(30, cy, 6, 4, 90, 360, c, bg);
+    tft.drawFastHLine(30, cy - 12, 9, c);
   }
+
   // 4. Mode
   {
+    const int cy = 3 * SIDEBAR_BTN_H + iconY;
     const uint16_t c = activeBtn == 4 ? iconDark : iconLight;
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(c);
     tft.setTextSize(2);
-    tft.drawString(currentAppMode == LEARNING_MODE ? "X" : "1A", 30, 202);
+    tft.drawString(currentAppMode == LEARNING_MODE ? "X" : "1A", 30, cy);
   }
+
+  // 5. Race
+  drawCarIcon(tft, 30, 4 * SIDEBAR_BTN_H + iconY, activeBtn == 5);
 
   tft.setTextDatum(MC_DATUM);
   tft.setTextSize(1);
-  const char* labels[4] = {"PET", "FEED", "SHAKE",
-                           currentAppMode == LEARNING_MODE ? "PET" : "LEARN"};
-  for (int i = 0; i < 4; i++) {
-    const int y = i * 60;
+  const char* labels[5] = {"PET", "FEED", "SHAKE",
+                           currentAppMode == LEARNING_MODE ? "PET" : "LEARN",
+                           "RACE"};
+  for (int i = 0; i < SIDEBAR_BTN_COUNT; i++) {
+    const int y = i * SIDEBAR_BTN_H;
     tft.setTextColor(activeBtn == i + 1 ? iconDark : 0xC618);
-    tft.drawString(labels[i], 30, y + 45);
+    tft.drawString(labels[i], 30, y + 41);
   }
   tft.setTextSize(1);
   tft.drawFastVLine(SIDEBAR_W, 0, SCREEN_HEIGHT, TFT_DARKGREY);
+}
+
+void setSidebar(int button) {
+  if (lastSidebarBtn == button) return;
+  lastSidebarBtn = button;
+  drawSidebar(button);
 }
 
 // --- PARTICLES -------------------------------------------------------------
@@ -322,12 +364,8 @@ void drawFeeding(uint32_t now) {
 }
 
 // --- TOUCH / GAME STATE ----------------------------------------------------
-void handleTouch(uint32_t now) {
-  static int lastBtn = 0;
-  static bool wasPetting = false;
-  static bool wasDizzy = false;
-  static bool wasFeeding = false;
-  int activeBtn = 0;
+void handleRaceTouch(uint32_t now) {
+  static bool wasTouching = false;
 
   if (touch.touched()) {
     if (isSleeping) isSleeping = false;
@@ -337,61 +375,144 @@ void handleTouch(uint32_t now) {
     const int tx = map(p.x, 200, 3700, 0, SCREEN_WIDTH);
     const int ty = map(p.y, 240, 3800, 0, SCREEN_HEIGHT);
 
+    raceLeft = raceRight = false;
+
     if (tx < SIDEBAR_W) {
-      if (ty < 60) {
-        isPetting = true;
-        isDizzy = false;
-        animEndTime = now + 3000;
-        activeBtn = 1;
-        if (!wasPetting) audio_play("/ailveunina.mp3");
-        wasPetting = true;
-      } else if (ty < 120) {
-        if (!isFeeding) {
-          isFeeding = true;
-          isHungry = false;
-          isPetting = false;   // food is the stronger reaction
-          isDizzy = false;
-          cookieX = 6;
-          feedingStartTime = now;
-          if (!wasFeeding) audio_play("/yumtasty.mp3");
-          wasFeeding = true;
-        }
-        activeBtn = 2;
-      } else if (ty < 180) {
-        isDizzy = true;
-        isPetting = false;
-        animEndTime = now + 3000;
-        activeBtn = 3;
-        if (!wasDizzy) audio_play("/awishap.mp3");
-        wasDizzy = true;
-      } else {
-        if (lastBtn != 4) {
-          currentAppMode =
-              (currentAppMode == PET_MODE) ? LEARNING_MODE : PET_MODE;
-          if (currentAppMode == LEARNING_MODE) {
-            generateRandomValue();
-            lastValueChange = now;
-          }
-          // Clear the old overlay immediately; the next frame repaints the
-          // playfield, so nothing stale is left behind on the panel.
+      if (ty >= 4 * SIDEBAR_BTN_H) {
+        // The same press that opened the race must be released before the
+        // button will close it again.
+        if (!raceEntryHeld) {
+          raceEntryHeld = true;  // suppress re-entry until this touch ends
+          currentAppMode = (modeBeforeRace == RACE_MODE) ? PET_MODE
+                                                        : modeBeforeRace;
+          lastTouchTime = now;
+          lastMoodChange = now;
+          lastBackgroundChange = now;
+          lastValueChange = now;
+          raceLeft = raceRight = false;
           tft.fillRect(SIDEBAR_W, 0, SCREEN_WIDTH - SIDEBAR_W, SCREEN_HEIGHT,
                        TFT_BLACK);
+          setSidebar(0);
+          Serial.println("[race] exit");
         }
-        activeBtn = 4;
+      } else {
+        setSidebar(5);
       }
-      if (activeBtn != lastBtn) {
-        drawSidebar(activeBtn);
-        lastBtn = activeBtn;
+    } else {
+      // Anywhere in the playfield steers by half; the arrow buttons at the
+      // bottom are the visual affordance.
+      const int sx = tx - SIDEBAR_W;
+      if (sx < (SCREEN_WIDTH - SIDEBAR_W) / 2) {
+        raceLeft = true;
+      } else {
+        raceRight = true;
       }
+      if (!wasTouching) raceTap = true;
+      setSidebar(5);
     }
+    wasTouching = true;
   } else {
+    wasTouching = false;
+    raceEntryHeld = false;
+    raceLeft = raceRight = false;
+    setSidebar(currentAppMode == RACE_MODE ? 5 : 0);
+  }
+}
+
+void handlePetTouch(uint32_t now) {
+  static bool wasPetting = false;
+  static bool wasDizzy = false;
+  static bool wasFeeding = false;
+  static bool modeHeld = false;
+
+  if (!touch.touched()) {
     wasPetting = false;
     wasDizzy = false;
     wasFeeding = false;
-    if (lastBtn != 0) {
-      drawSidebar(0);
-      lastBtn = 0;
+    modeHeld = false;
+    raceEntryHeld = false;
+    setSidebar(0);
+    return;
+  }
+
+  if (isSleeping) isSleeping = false;
+  lastTouchTime = now;
+
+  TS_Point p = touch.getPoint();
+  const int tx = map(p.x, 200, 3700, 0, SCREEN_WIDTH);
+  const int ty = map(p.y, 240, 3800, 0, SCREEN_HEIGHT);
+  if (tx >= SIDEBAR_W) return;
+
+  if (ty < SIDEBAR_BTN_H) {
+    isPetting = true;
+    isDizzy = false;
+    animEndTime = now + 3000;
+    if (!wasPetting) audio_play("/ailveunina.mp3");
+    wasPetting = true;
+    setSidebar(1);
+  } else if (ty < 2 * SIDEBAR_BTN_H) {
+    if (!isFeeding) {
+      isFeeding = true;
+      isHungry = false;
+      isPetting = false;  // food is the stronger reaction
+      isDizzy = false;
+      cookieX = 6;
+      feedingStartTime = now;
+      if (!wasFeeding) audio_play("/yumtasty.mp3");
+      wasFeeding = true;
     }
+    setSidebar(2);
+  } else if (ty < 3 * SIDEBAR_BTN_H) {
+    isDizzy = true;
+    isPetting = false;
+    animEndTime = now + 3000;
+    if (!wasDizzy) audio_play("/awishap.mp3");
+    wasDizzy = true;
+    setSidebar(3);
+  } else if (ty < 4 * SIDEBAR_BTN_H) {
+    if (!modeHeld) {
+      modeHeld = true;
+      currentAppMode =
+          (currentAppMode == PET_MODE) ? LEARNING_MODE : PET_MODE;
+      if (currentAppMode == LEARNING_MODE) {
+        generateRandomValue();
+        lastValueChange = now;
+      }
+      // Clear the old overlay immediately; the next frame repaints the
+      // playfield, so nothing stale is left behind on the panel.
+      tft.fillRect(SIDEBAR_W, 0, SCREEN_WIDTH - SIDEBAR_W, SCREEN_HEIGHT,
+                   TFT_BLACK);
+    }
+    setSidebar(4);
+  } else {
+    if (!raceEntryHeld) {
+      raceEntryHeld = true;
+      modeBeforeRace = currentAppMode;
+      currentAppMode = RACE_MODE;
+      isPetting = false;
+      isDizzy = false;
+      isFeeding = false;
+      isSleeping = false;
+      isHungry = false;
+      raceLeft = raceRight = false;
+      raceTap = false;
+      tft.fillRect(SIDEBAR_W, 0, SCREEN_WIDTH - SIDEBAR_W, SCREEN_HEIGHT,
+                   TFT_BLACK);
+      audio_stop();
+      race::start(now);
+      setSidebar(5);
+      Serial.println("[race] start");
+      return;  // the race branch of loop() takes over on the next pass
+    }
+    setSidebar(5);
+  }
+}
+
+void handleTouch(uint32_t now) {
+  if (currentAppMode == RACE_MODE) {
+    handleRaceTouch(now);
+  } else {
+    handlePetTouch(now);
   }
 }
 
@@ -454,6 +575,31 @@ void updateBackground(uint32_t now) {
   lastBackgroundChange = now;
 }
 
+// Frame-rate and heap telemetry, shared by the pet and race branches.
+void logFrameStats(uint32_t now) {
+  static uint32_t fpsStart = 0;
+  static uint32_t fpsFrames = 0;
+  static uint32_t lastStats = 0;
+  if (fpsStart == 0) {
+    fpsStart = now;
+    lastStats = now;
+  }
+  ++fpsFrames;
+  if (now - fpsStart >= 5000) {
+    const float fps = fpsFrames * 1000.0f / (now - fpsStart);
+    Serial.printf("[loop] %.1f fps  frame=%ums  heap8=%u max8=%u\n", fps,
+                  (unsigned)renderer.lastFrameMs(),
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    fpsStart = now;
+    fpsFrames = 0;
+  }
+  if (now - lastStats >= 30000) {
+    renderer.logStatus();
+    lastStats = now;
+  }
+}
+
 // --- SETUP / LOOP ----------------------------------------------------------
 void setup() {
   Serial.begin(115200);
@@ -484,6 +630,7 @@ void setup() {
   audio_play_once("/henina.mp3");
 
   drawSidebar(0);
+  lastSidebarBtn = 0;
 
   const uint32_t now = millis();
   lastTouchTime = now;
@@ -496,15 +643,8 @@ void setup() {
 
 void loop() {
   static uint32_t lastFrame = 0;
-  static uint32_t fpsStart = 0;
-  static uint32_t fpsFrames = 0;
-  static uint32_t lastStats = 0;
 
   const uint32_t now = millis();
-  if (fpsStart == 0) {  // first pass: don't measure the setup/audio time
-    fpsStart = now;
-    lastStats = now;
-  }
   audio_loop();
 
   // Poll input every pass so touch stays responsive even while the renderer is
@@ -522,6 +662,15 @@ void loop() {
   if (pk < 0.5f) pk = 0.5f;
   if (pk > 6.0f) pk = 6.0f;
   lastFrame = now;
+
+  if (currentAppMode == RACE_MODE) {
+    renderer.markFrameStart();
+    race::update(now, renderer, raceLeft, raceRight, raceTap);
+    raceTap = false;
+    renderer.endFrame();
+    logFrameStats(now);
+    return;
+  }
 
   updateReactions(now);
   updateSleep(now);
@@ -607,20 +756,5 @@ void loop() {
   if (currentAppMode == LEARNING_MODE && !isSleeping) drawLearningCard();
 
   renderer.endFrame();
-
-  // ---- Frame pacing + lightweight diagnostics ---------------------------
-  ++fpsFrames;
-  if (now - fpsStart >= 5000) {
-    const float fps = fpsFrames * 1000.0f / (now - fpsStart);
-    Serial.printf("[loop] %.1f fps  frame=%ums  heap8=%u max8=%u\n", fps,
-                  (unsigned)renderer.lastFrameMs(),
-                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-    fpsStart = now;
-    fpsFrames = 0;
-  }
-  if (now - lastStats >= 30000) {
-    renderer.logStatus();
-    lastStats = now;
-  }
+  logFrameStats(now);
 }

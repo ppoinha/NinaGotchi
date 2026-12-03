@@ -39,6 +39,13 @@ class PetRenderer {
   // Paint the background for one frame (clears both strips first).
   void beginFrame(uint32_t now, int backgroundIndex);
 
+  // Fill the whole playfield (strips or panel) with one colour.  Used by
+  // full-screen modes such as the race game that draw their own scene.
+  void clearScene(uint16_t color);
+
+  // Start-of-frame timestamp for modes that bypass beginFrame().
+  void markFrameStart() { frameStartMs_ = millis(); }
+
   // Composite the pet and its contact shadow at a small animation offset.
   void drawPet(PetExpression expression, int dx, int dy);
 
@@ -54,6 +61,7 @@ class PetRenderer {
 
   void fillCircle(int x, int y, int r, uint16_t color);
   void fillSmoothCircle(int x, int y, int r, uint16_t color);
+  void fillEllipse(int x, int y, int rx, int ry, uint16_t color);
   void fillRect(int x, int y, int w, int h, uint16_t color);
   void fillRoundRect(int x, int y, int w, int h, int radius, uint16_t color);
   void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3,

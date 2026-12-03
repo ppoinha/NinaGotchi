@@ -255,6 +255,14 @@ void PetRenderer::beginFrame(uint32_t now, int backgroundIndex) {
   }
 }
 
+void PetRenderer::clearScene(uint16_t color) {
+  if (stripsOk_) {
+    for (int s = 0; s < stripCount_; s++) strips_[s]->fillSprite(color);
+  } else if (tft_) {
+    tft_->fillRect(SCENE_X, SCENE_Y, SCENE_W, SCENE_H, color);
+  }
+}
+
 void PetRenderer::drawPet(PetExpression expression, int dx, int dy) {
   // Retry a failed sprite occasionally (a transient allocation failure should
   // heal), but never once per frame: that floods the serial log and wastes the
@@ -412,6 +420,12 @@ void PetRenderer::fillSmoothCircle(int x, int y, int r, uint16_t color) {
 
 void PetRenderer::fillRect(int x, int y, int w, int h, uint16_t color) {
   FOR_EACH_STRIP(g_->fillRect(x + sceneX(), y - oy_, w, h, color));
+}
+
+void PetRenderer::fillEllipse(int x, int y, int rx, int ry, uint16_t color) {
+  if (rx < 1) rx = 1;
+  if (ry < 1) ry = 1;
+  FOR_EACH_STRIP(g_->fillEllipse(x + sceneX(), y - oy_, rx, ry, color));
 }
 
 void PetRenderer::fillRoundRect(int x, int y, int w, int h, int radius,
