@@ -225,9 +225,9 @@ stay crisp at every distance.
 
 `src/BreakoutGame.cpp` is a 7-column brick breaker.
 
-- The paddle glides toward the finger at up to 600 px/s instead of snapping to
-  it, so a tap on the far side is a quick, readable slide.  The bounce angle
-  depends on where the ball lands, so the player can aim.
+- The paddle steers with the same left/right touch zones as the racer and the
+  shooter, sliding at 235 px/s.  The bounce angle depends on where the ball
+  lands, so the player can aim.
 - The ball moves in small substeps (at most 8 ms each) to prevent tunnelling
   through 9 px bricks at the highest speed.
 - Level 1 starts with three full rows.  Later levels add rows, holes, a pyramid
@@ -252,15 +252,19 @@ stay crisp at every distance.
 
 - The ship slides left/right while the player holds either half of the
   playfield; firing is automatic (one tracer every 240 ms, four on screen at
-  once), so the whole game is positioning.
-- Aliens enter at the top, wobble sideways on a sine path and descend faster as
-  the round ages.  Spawn interval tightens from 900 ms to 420 ms.  Purple aliens
-  are worth 10 and the rarer gold scouts are worth 25.
-- Contact with an alien costs a life and starts a short blink-invulnerability;
-  aliens that fly past the bottom are harmless.  Three lives, then a tap-to-retry
-  card with the score and session best.
-- A fixed star table scrolls with `millis()` for parallax, and every ship,
-  tracer and spark is a PetRenderer primitive.
+  once), so the whole game is positioning.  The hull banks into the turn.
+- Three alien types share the waves: purple aliens (10), teal darters that weave
+  wider (15) and rare gold scouts that dive faster (25).  They enter at the top,
+  wobble on a sine path and descend faster as the round ages; the spawn interval
+  tightens from 900 ms to 420 ms.
+- The backdrop is layered: five gradient bands, two soft nebulae, a ringed
+  planet, a distant moon and a 24-star parallax field that twinkles.  Hits burst
+  into an expanding eight-spoke ring with a shrinking core and falling debris.
+- Contact with an alien costs a life, spawns a shield-pip blink and starts a
+  short invulnerability; aliens that fly past the bottom are harmless.  Three
+  lives, then a tap-to-retry card with the score, wave and session best.
+- Every ship, tracer, star and spark is a PetRenderer primitive, so the art
+  still costs no extra heap.
 
 Because the games reuse the two display strips and the pet frame cache, the
 memory budget above does not change.  They obey the same 50 ms frame pacer and
@@ -307,7 +311,7 @@ keep those hitches rare.
 - [ ] On hardware: open GAMES, play all four cards, return with MENU, then
       press GAMES again to get back to the pet.
 - [ ] On hardware: race steering/curves, checkpoint bonus, traffic slowdown and
-      time-up retry; Breakout's smooth paddle and level advance; Whack-a-Mole
-      taps all register at the expected spots; Shooter steering, auto-fire,
-      collision lives and retry.
+      time-up retry; Breakout's left/right paddle steering and level advance;
+      Whack-a-Mole taps all register at the expected spots; Shooter steering,
+      banking, auto-fire, collision lives and retry.
 - [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

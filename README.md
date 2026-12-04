@@ -25,7 +25,7 @@ animated procedural scenes.  No 3D rendering and no PSRAM are required.
 - **Learning Mode**: random letters and numbers with audio, a paper flashcard and
   the pet leaning out of the way.
 - **Arcade mini-games**: open the menu from the car tile for Race (an OutRun-style
-  checkpoint racer), Breakout (smooth touch paddle with advancing levels),
+  checkpoint racer), Breakout (left/right paddle with advancing levels),
   Whack-a-Mole (tap the moles before the clock runs out) and Shooter (a
   Galaga-style auto-firing space shooter).  Each game keeps a session best.
 - **CYD-friendly rendering**: two 259x120 sprite strips instead of a 124 KB
@@ -98,8 +98,8 @@ pipeline and memory budget.
   - **Race** – OutRun-style checkpoint run: steer through the curves and dodge
     traffic to reach each checkpoint before the clock runs out.  Bumps scrub
     speed instead of ending the run; tap after time-up to retry.
-  - **Breakout** – drag anywhere in the playfield to glide the paddle; clear the
-    wall to advance to the next, harder level.
+  - **Breakout** – hold the left or right half of the playfield to slide the
+    paddle; clear the wall to advance to the next, harder level.
   - **Whack-a-Mole** – tap the moles as they pop out of the holes; gold moles
     are worth more.  The round lasts 45 seconds.
   - **Shooter** – hold the left or right half of the playfield to slide the ship;
