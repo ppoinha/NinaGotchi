@@ -27,6 +27,9 @@ constexpr int BRICK_PITCH_Y = 11;
 constexpr float BASE_SPEED = 170.0f;
 constexpr float SPEED_STEP = 16.0f;
 constexpr float MAX_SPEED = 260.0f;
+// The paddle eases toward the finger instead of snapping to it, so a tap on the
+// far side of the screen is a quick glide rather than a teleport.
+constexpr float PADDLE_FOLLOW = 600.0f;  // px per second
 
 // ---- Palette (RGB565) -----------------------------------------------------
 constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
@@ -71,6 +74,7 @@ float vx_ = 0.0f;
 float vy_ = 0.0f;
 float speed_ = BASE_SPEED;
 float paddleX_ = (float)CX;
+float paddleTarget_ = (float)CX;
 int lives_ = 3;
 int level_ = 1;
 uint32_t score_ = 0;
@@ -306,7 +310,7 @@ void draw(PetRenderer& r) {
   snprintf(buf, sizeof(buf), "LVL %d", level_);
   r.drawText(buf, CX, 12, 1, C_TEXT);
   for (int i = 0; i < 3; i++) {
-    r.fillSmoothCircle(190 + i * 10, 12, 3,
+    r.fillSmoothCircle(158 + i * 10, 12, 3,
                        i < lives_ ? C_ACCENT : C_DIM);
   }
 
@@ -374,6 +378,7 @@ void start(uint32_t now) {
   lives_ = 3;
   speed_ = BASE_SPEED;
   paddleX_ = (float)CX;
+  paddleTarget_ = (float)CX;
   phase_ = Phase::Playing;
   newBest_ = false;
   lastUpdate_ = now;
@@ -400,7 +405,15 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
     }
   } else {
     if (in.touched) {
-      paddleX_ = (float)clampi(in.x, PADDLE_W / 2, W - PADDLE_W / 2);
+      paddleTarget_ = (float)clampi(in.x, PADDLE_W / 2, W - PADDLE_W / 2);
+    }
+    // Glide toward the finger.  Clamping the per-frame step keeps the motion
+    // smooth at 20 FPS and stops the paddle from jumping across the screen.
+    const float maxStep = PADDLE_FOLLOW * dt;
+    if (paddleX_ < paddleTarget_) {
+      paddleX_ = fminf(paddleX_ + maxStep, paddleTarget_);
+    } else if (paddleX_ > paddleTarget_) {
+      paddleX_ = fmaxf(paddleX_ - maxStep, paddleTarget_);
     }
     if (waiting_) {
       ballX_ = paddleX_;

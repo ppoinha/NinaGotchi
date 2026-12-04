@@ -6,6 +6,7 @@
 #include "BreakoutGame.h"
 #include "MoleGame.h"
 #include "RaceGame.h"
+#include "ShooterGame.h"
 
 namespace arcade {
 namespace {
@@ -41,14 +42,24 @@ constexpr uint16_t C_MOLE_RIM = rgb565(112, 74, 42);
 constexpr uint16_t C_MOLE_HOLE = rgb565(42, 28, 20);
 constexpr uint16_t C_NOSE = rgb565(238, 122, 142);
 constexpr uint16_t C_EYE = rgb565(20, 16, 14);
+constexpr uint16_t C_SHIP = rgb565(120, 226, 255);
+constexpr uint16_t C_SHIP_DARK = rgb565(56, 146, 196);
+constexpr uint16_t C_SHIP_GLASS = rgb565(240, 250, 255);
+constexpr uint16_t C_FLAME = rgb565(255, 198, 82);
+constexpr uint16_t C_ALIEN = rgb565(168, 96, 224);
+constexpr uint16_t C_ALIEN_LIGHT = rgb565(214, 164, 250);
 
+// Four cards share the column below the title.  A 43 px card keeps the icon,
+// a size-2 title and a size-1 subtitle readable while still leaving room for the
+// footer hint.
 constexpr int CARD_X = 12;
 constexpr int CARD_W = W - 24;
-constexpr int CARD_H = 56;
-constexpr int CARD_GAP = 8;
+constexpr int CARD_H = 43;
+constexpr int CARD_GAP = 6;
 constexpr int CARD_Y0 = 30;
+constexpr int CARD_COUNT = 4;
 
-enum class Screen { Menu, Race, Breakout, Mole };
+enum class Screen { Menu, Race, Breakout, Mole, Shooter };
 Screen screen_ = Screen::Menu;
 
 int textWidth(const char* s, uint8_t size) {
@@ -103,6 +114,20 @@ void drawMoleIcon(PetRenderer& r, int cx, int cy) {
   r.fillSmoothCircle(cx, cy + 2, 2, C_NOSE);
 }
 
+void drawShooterIcon(PetRenderer& r, int cx, int cy) {
+  // A little interceptor pointing up, with an alien and a tracer above it.
+  r.fillTriangle(cx, cy - 4, cx - 7, cy + 9, cx + 7, cy + 9, C_SHIP);
+  r.fillTriangle(cx, cy - 1, cx - 3, cy + 7, cx + 3, cy + 7, C_SHIP_GLASS);
+  r.fillTriangle(cx - 6, cy + 5, cx - 15, cy + 11, cx - 4, cy + 9,
+                 C_SHIP_DARK);
+  r.fillTriangle(cx + 6, cy + 5, cx + 15, cy + 11, cx + 4, cy + 9,
+                 C_SHIP_DARK);
+  r.fillRect(cx - 1, cy - 15, 2, 7, C_FLAME);
+  r.fillTriangle(cx - 8, cy - 9, cx + 8, cy - 9, cx, cy - 2, C_ALIEN);
+  r.fillSmoothCircle(cx - 3, cy - 7, 1, C_ALIEN_LIGHT);
+  r.fillSmoothCircle(cx + 3, cy - 7, 1, C_ALIEN_LIGHT);
+}
+
 // ---- Menu -----------------------------------------------------------------
 void drawCard(PetRenderer& r, int index, const char* title,
               const char* subtitle, bool hot) {
@@ -111,19 +136,21 @@ void drawCard(PetRenderer& r, int index, const char* title,
   r.fillRoundRect(CARD_X, y, CARD_W, CARD_H, 12, hot ? C_CARD_HI : C_CARD);
   r.fillRoundRect(CARD_X, y, 5, CARD_H, 2, hot ? C_ACCENT : C_ACCENT_DIM);
 
-  r.fillRoundRect(CARD_X + 10, y + 8, 46, CARD_H - 16, 9, C_ICON_BG);
-  const int icx = CARD_X + 33;
+  r.fillRoundRect(CARD_X + 8, y + 5, 42, CARD_H - 10, 8, C_ICON_BG);
+  const int icx = CARD_X + 29;
   const int icy = y + CARD_H / 2;
   if (index == 0) {
     drawRaceIcon(r, icx, icy);
   } else if (index == 1) {
     drawBreakoutIcon(r, icx, icy);
-  } else {
+  } else if (index == 2) {
     drawMoleIcon(r, icx, icy);
+  } else {
+    drawShooterIcon(r, icx, icy);
   }
 
-  textLeft(r, title, CARD_X + 68, y + 19, 2, C_TEXT);
-  textLeft(r, subtitle, CARD_X + 68, y + 39, 1, C_MUTED);
+  textLeft(r, title, CARD_X + 58, y + 11, 2, C_TEXT);
+  textLeft(r, subtitle, CARD_X + 58, y + 30, 1, C_MUTED);
 }
 
 void drawMenu(PetRenderer& r, const Input& in) {
@@ -144,6 +171,7 @@ void drawMenu(PetRenderer& r, const Input& in) {
   char sub0[20];
   char sub1[20];
   char sub2[20];
+  char sub3[20];
   if (race::best() > 0) {
     snprintf(sub0, sizeof(sub0), "BEST %05luM", (unsigned long)race::best());
   } else {
@@ -160,21 +188,28 @@ void drawMenu(PetRenderer& r, const Input& in) {
   } else {
     strcpy(sub2, "TAP THE MOLES");
   }
+  if (shooter::best() > 0) {
+    snprintf(sub3, sizeof(sub3), "BEST %05lu",
+             (unsigned long)shooter::best());
+  } else {
+    strcpy(sub3, "AUTO-FIRE SPACE");
+  }
 
   drawCard(r, 0, "RACE", sub0, in.touched && inCard(0, in.x, in.y));
   drawCard(r, 1, "BREAKOUT", sub1, in.touched && inCard(1, in.x, in.y));
   drawCard(r, 2, "WHACK-A-MOLE", sub2, in.touched && inCard(2, in.x, in.y));
+  drawCard(r, 3, "SHOOTER", sub3, in.touched && inCard(3, in.x, in.y));
 
   r.drawText("TAP A CARD TO PLAY", CX, 228, 1, C_MUTED);
 }
 
 // ---- Shared in-game button ------------------------------------------------
 void drawMenuButton(PetRenderer& r) {
-  r.fillRoundRect(MENU_X, MENU_Y, MENU_W, MENU_H, 6, C_MENU_BG);
-  r.fillRoundRect(MENU_X + 1, MENU_Y + 1, MENU_W - 2, MENU_H - 2, 5,
+  r.fillRoundRect(MENU_X, MENU_Y, MENU_W, MENU_H, 8, C_MENU_BG);
+  r.fillRoundRect(MENU_X + 1, MENU_Y + 1, MENU_W - 2, MENU_H - 2, 7,
                   rgb565(28, 40, 64));
-  r.drawFastHLine(MENU_X + 6, MENU_Y + MENU_H - 3, MENU_W - 12, C_MENU_LINE);
-  r.drawText("MENU", MENU_X + MENU_W / 2, MENU_Y + MENU_H / 2 - 1, 1,
+  r.drawFastHLine(MENU_X + 8, MENU_Y + MENU_H - 3, MENU_W - 16, C_MENU_LINE);
+  r.drawText("MENU", MENU_X + MENU_W / 2, MENU_Y + MENU_H / 2 - 1, 2,
              C_TEXT);
 }
 
@@ -187,10 +222,14 @@ void selectGame(int index, uint32_t now) {
     breakout::start(now);
     screen_ = Screen::Breakout;
     Serial.println("[arcade] breakout");
-  } else {
+  } else if (index == 2) {
     mole::start(now);
     screen_ = Screen::Mole;
     Serial.println("[arcade] mole");
+  } else {
+    shooter::start(now);
+    screen_ = Screen::Shooter;
+    Serial.println("[arcade] shooter");
   }
 }
 
@@ -215,7 +254,7 @@ void update(uint32_t now, PetRenderer& r, const Input& in) {
   switch (screen_) {
     case Screen::Menu:
       if (in.pressed) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < CARD_COUNT; i++) {
           if (inCard(i, in.x, in.y)) {
             selectGame(i, now);
             return;
@@ -242,6 +281,14 @@ void update(uint32_t now, PetRenderer& r, const Input& in) {
       mole::update(now, r, in);
       drawMenuButton(r);
       break;
+
+    case Screen::Shooter: {
+      const bool left = in.touched && in.x < W / 2;
+      const bool right = in.touched && in.x >= W / 2;
+      shooter::update(now, r, left, right, in.pressed);
+      drawMenuButton(r);
+      break;
+    }
   }
 }
 

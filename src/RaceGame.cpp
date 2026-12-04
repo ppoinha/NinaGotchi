@@ -431,15 +431,15 @@ void drawHud(PetRenderer& r, uint32_t now) {
 
   // Distance doubles as the score.  Kept left of the arcade MENU pill.
   snprintf(buf, sizeof(buf), "%05luM", (unsigned long)score_);
-  r.drawText(buf, 188, 9, 1, C_TEXT_SHADOW);
-  r.drawText(buf, 187, 8, 1, C_UI_TEXT);
+  r.drawText(buf, 173, 9, 1, C_TEXT_SHADOW);
+  r.drawText(buf, 172, 8, 1, C_UI_TEXT);
 
   // Progress from the last checkpoint to the next one, squeezed into the gap
   // between the HUD text and the top of the road.
   const float previous = nextCheckpoint_ - CHECKPOINT_M;
   float progress = (distance_ - previous) / CHECKPOINT_M;
   progress = clampf(progress, 0.0f, 1.0f);
-  const int barW = 198;
+  const int barW = 185;
   r.fillRect(6, 17, barW, 3, C_UI_BG);
   r.fillRect(6, 17, (int)(barW * progress), 3, C_SUN);
 }

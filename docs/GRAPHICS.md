@@ -189,7 +189,7 @@ mood-3 sound cue (`onorain.mp3`) is part of the original personality.
 ## Arcade mini-games
 
 The fifth sidebar button (little car icon, labelled `GAMES`) opens an arcade
-menu with three cards.  The shell (`src/Arcade.cpp`) and all three games use the
+menu with four cards.  The shell (`src/Arcade.cpp`) and all four games use the
 same `PetRenderer` interface as the pet; there is no second renderer.
 
 - `clearScene()` fills the existing strips (or the panel in direct mode), so a
@@ -225,8 +225,9 @@ stay crisp at every distance.
 
 `src/BreakoutGame.cpp` is a 7-column brick breaker.
 
-- The paddle follows the finger directly; the bounce angle depends on where the
-  ball lands, so the player can aim.
+- The paddle glides toward the finger at up to 600 px/s instead of snapping to
+  it, so a tap on the far side is a quick, readable slide.  The bounce angle
+  depends on where the ball lands, so the player can aim.
 - The ball moves in small substeps (at most 8 ms each) to prevent tunnelling
   through 9 px bricks at the highest speed.
 - Level 1 starts with three full rows.  Later levels add rows, holes, a pyramid
@@ -244,6 +245,22 @@ stay crisp at every distance.
 - Normal moles are worth 10, gold moles (about 1 in 7) are worth 30.
 - Hits show a starburst, crossed eyes and a floating score; the game-over card
   shows the score and session best.
+
+### Shooter
+
+`src/ShooterGame.cpp` is a Galaga-style auto-firing space shooter.
+
+- The ship slides left/right while the player holds either half of the
+  playfield; firing is automatic (one tracer every 240 ms, four on screen at
+  once), so the whole game is positioning.
+- Aliens enter at the top, wobble sideways on a sine path and descend faster as
+  the round ages.  Spawn interval tightens from 900 ms to 420 ms.  Purple aliens
+  are worth 10 and the rarer gold scouts are worth 25.
+- Contact with an alien costs a life and starts a short blink-invulnerability;
+  aliens that fly past the bottom are harmless.  Three lives, then a tap-to-retry
+  card with the score and session best.
+- A fixed star table scrolls with `millis()` for parallax, and every ship,
+  tracer and spark is a PetRenderer primitive.
 
 Because the games reuse the two display strips and the pet frame cache, the
 memory budget above does not change.  They obey the same 50 ms frame pacer and
@@ -287,9 +304,10 @@ keep those hitches rare.
 - [ ] On hardware: confirm `[render] strips=ok (...) cache=ok assets=ok`.
 - [ ] On hardware: measure `[loop]` FPS and `frame` time; target >= 15 FPS.
 - [ ] On hardware: touch while petting/feeding/shaking and while sleeping.
-- [ ] On hardware: open GAMES, play all three cards, return with MENU, then
+- [ ] On hardware: open GAMES, play all four cards, return with MENU, then
       press GAMES again to get back to the pet.
 - [ ] On hardware: race steering/curves, checkpoint bonus, traffic slowdown and
-      time-up retry; Breakout paddle and level advance; Whack-a-Mole taps all
-      register at the expected spots.
+      time-up retry; Breakout's smooth paddle and level advance; Whack-a-Mole
+      taps all register at the expected spots; Shooter steering, auto-fire,
+      collision lives and retry.
 - [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

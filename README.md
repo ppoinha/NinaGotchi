@@ -25,9 +25,9 @@ animated procedural scenes.  No 3D rendering and no PSRAM are required.
 - **Learning Mode**: random letters and numbers with audio, a paper flashcard and
   the pet leaning out of the way.
 - **Arcade mini-games**: open the menu from the car tile for Race (an OutRun-style
-  checkpoint racer), Breakout (touch paddle with advancing levels) and
-  Whack-a-Mole (tap the moles before the clock runs out).  Each game keeps a
-  session best.
+  checkpoint racer), Breakout (smooth touch paddle with advancing levels),
+  Whack-a-Mole (tap the moles before the clock runs out) and Shooter (a
+  Galaga-style auto-firing space shooter).  Each game keeps a session best.
 - **CYD-friendly rendering**: two 259x120 sprite strips instead of a 124 KB
   framebuffer, magenta-keyed sprites in LittleFS, one decoded expression frame
   cached in RAM.
@@ -98,10 +98,12 @@ pipeline and memory budget.
   - **Race** – OutRun-style checkpoint run: steer through the curves and dodge
     traffic to reach each checkpoint before the clock runs out.  Bumps scrub
     speed instead of ending the run; tap after time-up to retry.
-  - **Breakout** – drag anywhere in the playfield to move the paddle; clear the
+  - **Breakout** – drag anywhere in the playfield to glide the paddle; clear the
     wall to advance to the next, harder level.
   - **Whack-a-Mole** – tap the moles as they pop out of the holes; gold moles
     are worth more.  The round lasts 45 seconds.
+  - **Shooter** – hold the left or right half of the playfield to slide the ship;
+    it fires automatically at the descending aliens.  Three lives, endless waves.
   The **MENU** pill returns to the cards, and pressing **GAMES** again returns
   to Nina.
 - **Tap anywhere** – wake her from sleep.
@@ -119,6 +121,7 @@ src/
   RaceGame.h/.cpp           chase-view racing mini-game
   BreakoutGame.h/.cpp       brick breaker with advancing levels
   MoleGame.h/.cpp           whack-a-mole with touch hit tests
+  ShooterGame.h/.cpp        auto-firing space shooter
   audio.cpp/.h              DF1201S wrapper (unchanged behaviour)
   graphics/
     PetRenderer.h/.cpp      strips, PNG decode/cache, keyed blit, overlays
@@ -147,8 +150,9 @@ If `assets=FAIL`, run `pio run -e esp32dev -t uploadfs`.  The renderer tries
 created does it fall back to direct panel drawing (slower but functional).
 
 The arcade games reuse the same strips and frame pacer.  Road and cars, bricks,
-paddle and ball, and the mole grid are all vector-drawn, so they allocate no
-extra heap and the pet's memory layout is unchanged while playing.
+paddle and ball, the mole grid, and the shooter's ships and bullets are all
+vector-drawn, so they allocate no extra heap and the pet's memory layout is
+unchanged while playing.
 
 ## License
 

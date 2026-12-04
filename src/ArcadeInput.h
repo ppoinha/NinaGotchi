@@ -14,12 +14,13 @@ struct Input {
   int y = 0;
 };
 
-// Small overlay button, drawn by Arcade after each game so every game has the
-// same way back to the menu.
-constexpr int MENU_W = 40;
-constexpr int MENU_H = 16;
+// Overlay button, drawn by Arcade after each game so every game has the same way
+// back to the menu.  It sits in the top-right corner, inside the 24 px HUD band
+// that every game reserves, so it never covers gameplay.
+constexpr int MENU_W = 60;
+constexpr int MENU_H = 22;
 constexpr int MENU_X = PetRenderer::SCENE_W - MENU_W - 4;
-constexpr int MENU_Y = 4;
+constexpr int MENU_Y = 1;
 
 inline bool onMenuButton(const Input& in) {
   return in.x >= MENU_X && in.x < MENU_X + MENU_W && in.y >= MENU_Y &&
