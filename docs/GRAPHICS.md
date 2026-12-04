@@ -204,12 +204,22 @@ same `PetRenderer` interface as the pet; there is no second renderer.
 
 ### Race
 
-`src/RaceGame.cpp` is the original chase-view racer.  Sky, hills, perspective
+`src/RaceGame.cpp` is an OutRun-style checkpoint racer.  Sky, hills, curved
 road, rumble strips, centre line, roadside trees and traffic are vector-drawn.
 Cars are rear views (body, cabin, rear window, tail lights, plate, player rear
 wing) scaled by a simple perspective factor, so they cost no sprite memory and
-stay crisp at every distance.  Touch the left/right half of the playfield to
-steer; a fresh tap after a crash retries.
+stay crisp at every distance.
+
+- The road bends through random left/right corners.  The road centre shifts
+  with screen depth and the same curvature pushes the car toward the outside,
+  so the player has to steer into the turn.
+- A 36-second countdown starts each run.  Every 1200 m checkpoint adds 22 s;
+  if the clock reaches zero before the next checkpoint, the run ends.  Time
+  and checkpoint progress are on the HUD.
+- Traffic collisions scrub half the car's speed and puff smoke from the tyres,
+  but no longer end the run.  Leaving the asphalt also bleeds speed.
+- The score is distance travelled in metres, so the arcade menu's `BEST` value
+  is the furthest run.  A fresh tap after time-up retries.
 
 ### Breakout
 
@@ -279,6 +289,7 @@ keep those hitches rare.
 - [ ] On hardware: touch while petting/feeding/shaking and while sleeping.
 - [ ] On hardware: open GAMES, play all three cards, return with MENU, then
       press GAMES again to get back to the pet.
-- [ ] On hardware: race steering/retry, Breakout paddle and level advance, and
-      Whack-a-Mole taps all register at the expected spots.
+- [ ] On hardware: race steering/curves, checkpoint bonus, traffic slowdown and
+      time-up retry; Breakout paddle and level advance; Whack-a-Mole taps all
+      register at the expected spots.
 - [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

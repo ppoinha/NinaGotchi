@@ -4,12 +4,14 @@
 
 #include "graphics/PetRenderer.h"
 
-// Enduro-style chase-view racer for the CYD playfield.
+// OutRun-style chase-view racer for the CYD playfield.
 //
-// The game owns no framebuffer: it draws the sky, road and cars through
+// Checkpoints and a countdown replace the old one-hit game over: traffic just
+// scrubs speed, while the clock is the real opponent.  The road bends through
+// random corners and the player steers with the on-screen touch zones.  The
+// game owns no framebuffer: it draws the sky, curved road and cars through
 // PetRenderer's strip compositor, so it shares the memory the pet already
-// reserved.  Steering is on-screen (left/right touch zones with visible arrow
-// buttons).  The arcade menu starts the race and draws the shared MENU button.
+// reserved.  The arcade menu starts the race and draws the shared MENU button.
 namespace race {
 
 // Reset the run and start playing immediately.

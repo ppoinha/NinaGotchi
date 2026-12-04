@@ -1,6 +1,8 @@
 #include "RaceGame.h"
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 namespace race {
 namespace {
@@ -12,11 +14,26 @@ constexpr int CX = W / 2;
 constexpr int HORIZON = 58;
 constexpr int ROAD_TOP_HALF = 10;
 constexpr int ROAD_BOTTOM_HALF = 125;
+constexpr int ROAD_SLICES = 12;
 constexpr int PLAYER_Y = 198;  // ground contact line of the player's car
 constexpr int PLAYER_HALF = 30;
-constexpr float PLAYER_P = 0.77f;  // depth of the player, used for draw order
-constexpr float STEER_SPEED = 155.0f;  // scene px per second
+constexpr float STEER_SPEED = 135.0f;  // scene px per second
 constexpr int MAX_CARS = 5;
+
+// ---- OutRun-style rules ---------------------------------------------------
+constexpr float START_TIME_S = 36.0f;
+constexpr float MAX_TIME_S = 60.0f;
+constexpr float CHECKPOINT_M = 1200.0f;
+constexpr float CHECKPOINT_BONUS_S = 22.0f;
+constexpr float MIN_SPEED = 55.0f;      // km/h
+constexpr float MAX_SPEED = 210.0f;     // km/h
+constexpr float ACCEL = 22.0f;          // km/h per second
+constexpr float OFFROAD_DECEL = 90.0f;  // km/h per second
+constexpr float CURVE_AMP = 84.0f;      // px of bend at the horizon
+constexpr float CURVE_DRIFT = 38.0f;    // sideways push at full curve, px/s
+constexpr float CURVE_LERP = 1.8f;
+constexpr float CAR_HALF = 36.0f;       // collision half-width
+constexpr float HIT_SPEED_SCALE = 0.50f;
 
 // ---- Palette (RGB565) -----------------------------------------------------
 constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
@@ -50,6 +67,7 @@ constexpr uint16_t C_TAIL = rgb565(150, 34, 40);
 constexpr uint16_t C_DARK = rgb565(24, 26, 32);
 constexpr uint16_t C_SHADOW = rgb565(28, 34, 30);
 constexpr uint16_t C_SMOKE = rgb565(180, 186, 190);
+constexpr uint16_t C_DUST = rgb565(188, 158, 112);
 constexpr uint16_t C_PLAYER = rgb565(24, 164, 214);
 constexpr uint16_t C_PLAYER_ROOF = rgb565(16, 128, 176);
 constexpr uint16_t C_UI_BG = rgb565(12, 18, 30);
@@ -59,11 +77,11 @@ constexpr uint16_t C_UI_TEXT = TFT_WHITE;
 constexpr uint16_t C_TEXT_SHADOW = rgb565(10, 14, 22);
 
 const uint16_t kEnemyColors[] = {
-    rgb565(214, 58, 66),   // red
-    rgb565(242, 158, 46),  // orange
-    rgb565(74, 182, 112),  // green
-    rgb565(154, 92, 206),  // purple
-    rgb565(218, 216, 206), // white
+    rgb565(214, 58, 66),    // red
+    rgb565(242, 158, 46),   // orange
+    rgb565(74, 182, 112),   // green
+    rgb565(154, 92, 206),   // purple
+    rgb565(218, 216, 206),  // white
 };
 
 // ---- State ----------------------------------------------------------------
@@ -73,22 +91,37 @@ struct Car {
   float speedScale;  // relative approach speed
   uint16_t color;
   bool active;
+  bool bumped;  // already traded paint; do not slow the player again
 };
 
 Car cars_[MAX_CARS];
 float playerX_ = CX;
 float scroll_ = 0.0f;
-float speed_ = 60.0f;
+float speed_ = 90.0f;
 float elapsed_ = 0.0f;
 uint32_t score_ = 0;
 uint32_t best_ = 0;
 bool newBest_ = false;
 uint32_t lastUpdate_ = 0;
 uint32_t lastSpawn_ = 0;
-uint32_t nextSpawnMs_ = 1200;
+uint32_t nextSpawnMs_ = 1100;
 uint32_t gameOverAt_ = 0;
 bool gameOver_ = false;
 bool started_ = false;
+bool timeUp_ = false;
+
+// Curves and checkpoints.
+float curve_ = 0.0f;
+float curveTarget_ = 0.0f;
+uint32_t lastCurveChange_ = 0;
+uint32_t curveHoldMs_ = 3600;
+float timeLeft_ = START_TIME_S;
+float distance_ = 0.0f;
+float nextCheckpoint_ = CHECKPOINT_M;
+int checkpoints_ = 0;
+uint32_t checkpointAt_ = 0;
+uint32_t bumpUntil_ = 0;
+bool offRoad_ = false;
 
 // ---- Small helpers --------------------------------------------------------
 int clampi(int v, int lo, int hi) {
@@ -111,6 +144,15 @@ uint16_t shade(uint16_t c, float k) {
   g = clampi((int)(g * k), 0, 63);
   b = clampi((int)(b * k), 0, 31);
   return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+int textWidth(const char* s, uint8_t size) {
+  return (int)strlen(s) * 6 * size;
+}
+
+void textLeft(PetRenderer& r, const char* s, int x, int y, uint8_t size,
+              uint16_t color) {
+  r.drawText(s, x + textWidth(s, size) / 2, y, size, color);
 }
 
 // A rounded rect that is safe for tiny scaled car parts.
@@ -143,6 +185,18 @@ int roadHalf(int y) {
   return ROAD_TOP_HALF +
          (int)((ROAD_BOTTOM_HALF - ROAD_TOP_HALF) * t + 0.5f);
 }
+
+// Curves are drawn by shifting the road centre sideways as a function of
+// screen depth.  The far end bends the most, while the near lane stays close
+// to the car, which reads as a corner rather than a sliding camera.
+float roadShiftF(int y) {
+  float t = (float)(y - HORIZON) / (float)(H - HORIZON);
+  t = clampf(t, 0.0f, 1.0f);
+  const float far = 1.0f - t;
+  return curve_ * CURVE_AMP * (0.45f + 0.55f * far * far);
+}
+
+int roadCenterX(int y) { return CX + (int)lroundf(roadShiftF(y)); }
 
 void quad(PetRenderer& r, int x0, int y0, int x1, int y1, int x2, int y2,
           int x3, int y3, uint16_t color) {
@@ -223,6 +277,36 @@ void drawCar(PetRenderer& r, int cx, int groundY, float s, uint16_t body,
 }
 
 // ---- Scene painting -------------------------------------------------------
+void drawRoadSurface(PetRenderer& r) {
+  int prevY = HORIZON;
+  int prevC = roadCenterX(HORIZON);
+  int prevHalf = roadHalf(HORIZON);
+
+  for (int i = 1; i <= ROAD_SLICES; i++) {
+    const int y = HORIZON + (H - HORIZON) * i / ROAD_SLICES;
+    const int c = roadCenterX(y);
+    const int half = roadHalf(y);
+    // Overlap by a pixel so adjacent slices cannot show a hairline seam.
+    const int yDraw = (y < H) ? y + 1 : H;
+
+    quad(r, prevC - prevHalf, prevY, prevC + prevHalf, prevY, c + half, yDraw,
+         c - half, yDraw, C_ROAD);
+
+    // Slightly darker centre gives the asphalt a subtle crown.
+    const int inPrev = prevHalf > 10 ? 10 : prevHalf;
+    const int inNow = half > 10 ? 10 : half;
+    if (half > inNow || prevHalf > inPrev) {
+      quad(r, prevC - prevHalf + inPrev, prevY, prevC + prevHalf - inPrev,
+           prevY, c + half - inNow, yDraw, c - half + inNow, yDraw,
+           C_ROAD_DARK);
+    }
+
+    prevY = y;
+    prevC = c;
+    prevHalf = half;
+  }
+}
+
 void drawBackground(PetRenderer& r) {
   r.clearScene(C_SKY_TOP);
   const int band1 = 20;
@@ -251,13 +335,7 @@ void drawBackground(PetRenderer& r) {
   r.fillRect(0, HORIZON, W, H - HORIZON, C_GRASS);
   r.fillRect(0, HORIZON, W, 5, C_GRASS_DARK);
 
-  // Road: a trapezoid from the horizon to the bottom of the scene.
-  quad(r, CX - ROAD_TOP_HALF, HORIZON, CX + ROAD_TOP_HALF, HORIZON,
-       CX + ROAD_BOTTOM_HALF, H, CX - ROAD_BOTTOM_HALF, H, C_ROAD);
-  // Slightly darker centre gives the asphalt a subtle crown.
-  quad(r, CX - ROAD_TOP_HALF / 2, HORIZON + 1, CX + ROAD_TOP_HALF / 2,
-       HORIZON + 1, CX + ROAD_BOTTOM_HALF - 10, H, CX - ROAD_BOTTOM_HALF + 10,
-       H, C_ROAD_DARK);
+  drawRoadSurface(r);
 }
 
 void drawRoadMarkings(PetRenderer& r) {
@@ -277,6 +355,8 @@ void drawRoadMarkings(PetRenderer& r) {
 
     const int halfNear = roadHalf(yNear);
     const int halfFar = roadHalf(yFar);
+    const int cNear = roadCenterX(yNear);
+    const int cFar = roadCenterX(yFar);
     const int wNear = 2 + (yNear - HORIZON) * 3 / 100;
     const int wFar = 2 + (yFar - HORIZON) * 3 / 100;
 
@@ -284,21 +364,23 @@ void drawRoadMarkings(PetRenderer& r) {
     const uint16_t c = (colourIndex & 1) ? C_RUMBLE_W : C_RUMBLE_R;
 
     // Left rumble strip.
-    quad(r, CX - halfFar - wFar, yFar, CX - halfFar, yFar, CX - halfNear,
-         yNear, CX - halfNear - wNear, yNear, c);
+    quad(r, cFar - halfFar - wFar, yFar, cFar - halfFar, yFar,
+         cNear - halfNear, yNear, cNear - halfNear - wNear, yNear, c);
     // Right rumble strip.
-    quad(r, CX + halfFar, yFar, CX + halfFar + wFar, yFar, CX + halfNear + wNear,
-         yNear, CX + halfNear, yNear, c);
+    quad(r, cFar + halfFar, yFar, cFar + halfFar + wFar, yFar,
+         cNear + halfNear + wNear, yNear, cNear + halfNear, yNear, c);
 
     // Centre line dash (shorter than the rumble segment).
     const float dDash = d0 + SEG * 0.42f;
     const int ydNear = screenYi(d0);
     const int ydFar = screenYi(dDash);
     if (ydNear > ydFar) {
+      const int cdNear = roadCenterX(ydNear);
+      const int cdFar = roadCenterX(ydFar);
       const int wdNear = 1 + (ydNear - HORIZON) * 18 / 1000;
       const int wdFar = 1 + (ydFar - HORIZON) * 18 / 1000;
-      quad(r, CX - wdFar, ydFar, CX + wdFar, ydFar, CX + wdNear, ydNear,
-           CX - wdNear, ydNear, C_DASH);
+      quad(r, cdFar - wdFar, ydFar, cdFar + wdFar, ydFar,
+           cdNear + wdNear, ydNear, cdNear - wdNear, ydNear, C_DASH);
     }
   }
 }
@@ -315,7 +397,8 @@ void drawTrees(PetRenderer& r) {
       if (y <= HORIZON + 3 || y > H) continue;
       const float s = 1.0f / (1.0f + d * 0.30f);
       const int h = 3 + (int)(24.0f * s);
-      const int x = CX + side * (roadHalf(y) + 7 + (int)(10.0f * s));
+      const int x = roadCenterX(y) +
+                    side * (roadHalf(y) + 7 + (int)(10.0f * s));
       if (x < 3 || x > W - 3) continue;
 
       const int trunkH = clampi((int)(h * 0.28f), 1, h);
@@ -330,20 +413,54 @@ void drawTrees(PetRenderer& r) {
   }
 }
 
-void drawHud(PetRenderer& r) {
+// ---- HUD and overlays -----------------------------------------------------
+void drawHud(PetRenderer& r, uint32_t now) {
   char buf[24];
-  snprintf(buf, sizeof(buf), "S %05lu", (unsigned long)score_);
-  r.drawText(buf, 40, 9, 1, C_TEXT_SHADOW);
-  r.drawText(buf, 39, 8, 1, C_UI_TEXT);
 
-  snprintf(buf, sizeof(buf), "%03d KM/H", (int)speed_);
+  // Countdown, flashing red when a checkpoint is getting away.
+  const int secs = (int)ceilf(timeLeft_);
+  snprintf(buf, sizeof(buf), "TIME %02d", secs);
+  const uint16_t timerColor =
+      (timeLeft_ < 10.0f && (now / 250) % 2 == 0) ? C_BRAKE : C_UI_TEXT;
+  textLeft(r, buf, 7, 9, 1, C_TEXT_SHADOW);
+  textLeft(r, buf, 6, 8, 1, timerColor);
+
+  snprintf(buf, sizeof(buf), "%03d KM/H", (int)(speed_ + 0.5f));
   r.drawText(buf, CX, 9, 1, C_TEXT_SHADOW);
   r.drawText(buf, CX - 1, 8, 1, C_UI_TEXT);
 
-  // Kept clear of the top-right MENU pill added by the arcade shell.
-  snprintf(buf, sizeof(buf), "B %05lu", (unsigned long)best_);
-  r.drawText(buf, 191, 9, 1, C_TEXT_SHADOW);
-  r.drawText(buf, 190, 8, 1, C_UI_TEXT);
+  // Distance doubles as the score.  Kept left of the arcade MENU pill.
+  snprintf(buf, sizeof(buf), "%05luM", (unsigned long)score_);
+  r.drawText(buf, 188, 9, 1, C_TEXT_SHADOW);
+  r.drawText(buf, 187, 8, 1, C_UI_TEXT);
+
+  // Progress from the last checkpoint to the next one, squeezed into the gap
+  // between the HUD text and the top of the road.
+  const float previous = nextCheckpoint_ - CHECKPOINT_M;
+  float progress = (distance_ - previous) / CHECKPOINT_M;
+  progress = clampf(progress, 0.0f, 1.0f);
+  const int barW = 198;
+  r.fillRect(6, 17, barW, 3, C_UI_BG);
+  r.fillRect(6, 17, (int)(barW * progress), 3, C_SUN);
+}
+
+void drawCheckpoint(PetRenderer& r, uint32_t now) {
+  if (checkpointAt_ == 0 || gameOver_) return;
+  if (now - checkpointAt_ > 1100) return;
+
+  const int pw = 178;
+  const int ph = 62;
+  const int x = CX - pw / 2;
+  const int y = 72;
+  r.fillRoundRect(x + 3, y + 3, pw, ph, 13, C_TEXT_SHADOW);
+  r.fillRoundRect(x, y, pw, ph, 13, C_UI_BG);
+  r.fillRoundRect(x + 2, y + 2, pw - 4, ph - 4, 11, C_UI_BG2);
+
+  char buf[24];
+  snprintf(buf, sizeof(buf), "CHECKPOINT %d", checkpoints_);
+  r.drawText(buf, CX, y + 20, 2, C_SUN);
+  snprintf(buf, sizeof(buf), "+%d SEC", (int)CHECKPOINT_BONUS_S);
+  r.drawText(buf, CX, y + 45, 1, C_UI_TEXT);
 }
 
 void drawSteerButton(PetRenderer& r, int x, int y, int w, int h, bool pressed,
@@ -368,38 +485,73 @@ void drawSteerButtons(PetRenderer& r, bool left, bool right) {
   drawSteerButton(r, W - 6 - bw, y, bw, bh, right, false);
 }
 
-void drawSmoke(PetRenderer& r, uint32_t now) {
+void drawBumpSmoke(PetRenderer& r, uint32_t now) {
+  if (now >= bumpUntil_) return;
   const int px = (int)playerX_;
   for (int i = 0; i < 3; i++) {
-    const int wobble = ((now / 160 + i * 2) % 5) - 2;
-    r.fillSmoothCircle(px - 12 + i * 12 + wobble, PLAYER_Y - 50 - i * 7,
-                       4 + i * 2, C_SMOKE);
+    const int wobble = ((now / 60 + i * 2) % 5) - 2;
+    r.fillSmoothCircle(px - 24 + i * 24 + wobble, PLAYER_Y - 3 - i * 2,
+                       3 + i, C_SMOKE);
+  }
+}
+
+void drawDust(PetRenderer& r, uint32_t now) {
+  if (!offRoad_ || gameOver_) return;
+  const int px = (int)playerX_;
+  for (int i = 0; i < 3; i++) {
+    const int wobble = ((now / 50 + i * 3) % 6) - 3;
+    r.fillSmoothCircle(px - 26 + i * 26 + wobble, PLAYER_Y + 1, 4 + i,
+                       C_DUST);
   }
 }
 
 void drawGameOver(PetRenderer& r) {
-  const int pw = 206;
-  const int ph = 108;
+  const int pw = 208;
+  const int ph = 124;
   const int x = CX - pw / 2;
-  const int y = 66;
+  const int y = 60;
   r.fillRoundRect(x + 3, y + 3, pw, ph, 13, C_TEXT_SHADOW);
   r.fillRoundRect(x, y, pw, ph, 13, C_UI_BG);
   r.fillRoundRect(x + 2, y + 2, pw - 4, ph - 4, 11, C_UI_BG2);
 
-  r.drawText("CRASH!", CX - 1, y + 30, 3, C_UI_ACCENT);
+  r.drawText(timeUp_ ? "TIME UP!" : "GAME OVER", CX - 1, y + 28, 3,
+             C_UI_ACCENT);
   char buf[28];
-  snprintf(buf, sizeof(buf), "SCORE %lu", (unsigned long)score_);
-  r.drawText(buf, CX, y + 60, 2, C_UI_TEXT);
+  snprintf(buf, sizeof(buf), "DIST %lu M", (unsigned long)score_);
+  r.drawText(buf, CX, y + 58, 2, C_UI_TEXT);
+  snprintf(buf, sizeof(buf), "CHECKPOINTS %d", checkpoints_);
+  r.drawText(buf, CX, y + 76, 1, C_UI_TEXT);
   if (newBest_) {
-    r.drawText("NEW BEST!", CX, y + 78, 1, C_SUN);
+    r.drawText("NEW BEST!", CX, y + 89, 1, C_SUN);
   } else {
-    snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
-    r.drawText(buf, CX, y + 78, 1, C_SUN);
+    snprintf(buf, sizeof(buf), "BEST %lu M", (unsigned long)best_);
+    r.drawText(buf, CX, y + 89, 1, C_SUN);
   }
-  r.drawText("TAP TO RETRY", CX, y + 92, 1, C_UI_TEXT);
+  r.drawText("TAP TO RETRY", CX, y + 104, 1, C_UI_TEXT);
 }
 
 // ---- Simulation -----------------------------------------------------------
+void pickCurve(uint32_t now) {
+  const int roll = random(0, 100);
+  if (roll < 30) {
+    curveTarget_ = 0.0f;  // short straight gives the player a breather
+  } else {
+    const float mag = (roll < 62) ? 0.5f : (roll < 86) ? 0.8f : 1.0f;
+    curveTarget_ = (random(0, 2) == 0) ? -mag : mag;
+  }
+  curveHoldMs_ = 3000 + (uint32_t)random(0, 2600);
+  lastCurveChange_ = now;
+}
+
+void updateCurve(uint32_t now, float dt) {
+  if ((int32_t)(now - lastCurveChange_) >= (int32_t)curveHoldMs_) {
+    pickCurve(now);
+  }
+  float k = dt * CURVE_LERP;
+  if (k > 1.0f) k = 1.0f;
+  curve_ += (curveTarget_ - curve_) * k;
+}
+
 void spawnCar() {
   int slot = -1;
   for (int i = 0; i < MAX_CARS; i++) {
@@ -438,27 +590,49 @@ void spawnCar() {
   c.color = kEnemyColors[random(0, (long)(sizeof(kEnemyColors) /
                                            sizeof(kEnemyColors[0])))];
   c.active = true;
+  c.bumped = false;
 }
 
-void crash(uint32_t now) {
-  gameOver_ = true;
-  gameOverAt_ = now;
+// Trading paint no longer ends the run: it scrubs speed and knocks the car
+// sideways, so a clean line is faster but a bump is survivable.
+void bump(uint32_t now, float otherX) {
+  speed_ *= HIT_SPEED_SCALE;
+  if (speed_ < MIN_SPEED) speed_ = MIN_SPEED;
+  bumpUntil_ = now + 420;
+  playerX_ += (otherX < playerX_) ? 10.0f : -10.0f;
+  playerX_ = clampf(playerX_, PLAYER_HALF + 2.0f,
+                    (float)(W - PLAYER_HALF - 2));
 }
 
 }  // namespace
 
 void start(uint32_t now) {
-  for (int i = 0; i < MAX_CARS; i++) cars_[i].active = false;
+  for (int i = 0; i < MAX_CARS; i++) {
+    cars_[i].active = false;
+    cars_[i].bumped = false;
+  }
   playerX_ = (float)CX;
   scroll_ = 0.0f;
-  speed_ = 60.0f;
+  speed_ = 90.0f;
   elapsed_ = 0.0f;
   score_ = 0;
   gameOver_ = false;
+  timeUp_ = false;
   newBest_ = false;
   lastUpdate_ = now;
   lastSpawn_ = now;
   nextSpawnMs_ = 1100;
+  curve_ = 0.0f;
+  curveTarget_ = 0.0f;
+  lastCurveChange_ = now;
+  curveHoldMs_ = 3600;
+  timeLeft_ = START_TIME_S;
+  distance_ = 0.0f;
+  nextCheckpoint_ = CHECKPOINT_M;
+  checkpoints_ = 0;
+  checkpointAt_ = 0;
+  bumpUntil_ = 0;
+  offRoad_ = false;
   started_ = true;
 }
 
@@ -472,46 +646,81 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right, bool tapped) {
 
   if (!gameOver_) {
     elapsed_ += dt;
-    speed_ = 60.0f + elapsed_ * 1.4f;
-    if (speed_ > 180.0f) speed_ = 180.0f;
+    updateCurve(now, dt);
 
     if (left) playerX_ -= STEER_SPEED * dt;
     if (right) playerX_ += STEER_SPEED * dt;
-    const float half = (float)roadHalf(PLAYER_Y);
-    playerX_ = clampf(playerX_, (float)CX - half + PLAYER_HALF,
-                      (float)CX + half - PLAYER_HALF);
+    // A curve pushes the car toward the outside, so the player has to hold
+    // the wheel into the corner.
+    playerX_ -= curve_ * CURVE_DRIFT * dt;
+    playerX_ = clampf(playerX_, PLAYER_HALF + 2.0f,
+                      (float)(W - PLAYER_HALF - 2));
+
+    const int roadCenter = roadCenterX(PLAYER_Y);
+    const int roadEdge = roadHalf(PLAYER_Y) - 8;
+    offRoad_ = fabsf(playerX_ - (float)roadCenter) > (float)roadEdge;
+
+    if (offRoad_) {
+      speed_ -= OFFROAD_DECEL * dt;
+    } else {
+      speed_ += ACCEL * dt;
+    }
+    speed_ = clampf(speed_, MIN_SPEED, MAX_SPEED);
 
     scroll_ += dt * speed_ / 70.0f;
-    score_ += (uint32_t)(speed_ * dt * 0.9f);
-    // Keep the menu's best score honest even if the player leaves mid-run.
+    distance_ += (speed_ / 3.6f) * dt;  // km/h -> m/s
+    timeLeft_ -= dt;
+    score_ = (uint32_t)distance_;
     if (score_ > best_) {
       best_ = score_;
       newBest_ = true;
     }
 
-    if (now - lastSpawn_ >= nextSpawnMs_) {
-      spawnCar();
-      lastSpawn_ = now;
-      float interval = 1500.0f - elapsed_ * 12.0f;
-      if (interval < 650.0f) interval = 650.0f;
-      nextSpawnMs_ = (uint32_t)interval;
+    // A checkpoint extends the clock.  Test it before the time-up test so a
+    // photo-finish crossing still saves the run.
+    if (distance_ >= nextCheckpoint_) {
+      nextCheckpoint_ += CHECKPOINT_M;
+      timeLeft_ += CHECKPOINT_BONUS_S;
+      if (timeLeft_ > MAX_TIME_S) timeLeft_ = MAX_TIME_S;
+      ++checkpoints_;
+      checkpointAt_ = now;
     }
 
-    for (int i = 0; i < MAX_CARS; i++) {
-      Car& c = cars_[i];
-      if (!c.active) continue;
-      c.p += dt * (speed_ / 260.0f) * c.speedScale;
-      if (c.p > 1.04f) {
-        c.active = false;
-        continue;
+    if (timeLeft_ <= 0.0f) {
+      timeLeft_ = 0.0f;
+      gameOver_ = true;
+      timeUp_ = true;
+      gameOverAt_ = now;
+      offRoad_ = false;
+    }
+
+    if (!gameOver_) {
+      if (now - lastSpawn_ >= nextSpawnMs_) {
+        spawnCar();
+        lastSpawn_ = now;
+        float interval = 1400.0f - elapsed_ * 10.0f;
+        if (interval < 700.0f) interval = 700.0f;
+        nextSpawnMs_ = (uint32_t)interval;
       }
-      if (c.p > 0.70f && c.p < 0.84f) {
-        const int y = (int)((float)HORIZON + (float)(H - HORIZON) * c.p);
-        const int half = roadHalf(y);
-        const int ex = CX + (int)((float)c.lane * (float)half * 0.58f);
-        if (fabsf((float)ex - playerX_) < 38.0f) {
-          crash(now);
-          break;
+
+      for (int i = 0; i < MAX_CARS; i++) {
+        Car& c = cars_[i];
+        if (!c.active) continue;
+        c.p += dt * (speed_ / 260.0f) * c.speedScale;
+        if (c.p > 1.04f) {
+          c.active = false;
+          continue;
+        }
+        if (!c.bumped && c.p > 0.70f && c.p < 0.84f) {
+          const int y =
+              (int)((float)HORIZON + (float)(H - HORIZON) * c.p);
+          const int half = roadHalf(y);
+          const int ex =
+              roadCenterX(y) + (int)((float)c.lane * (float)half * 0.58f);
+          if (fabsf((float)ex - playerX_) < CAR_HALF) {
+            c.bumped = true;
+            bump(now, (float)ex);
+          }
         }
       }
     }
@@ -524,33 +733,29 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right, bool tapped) {
   drawRoadMarkings(r);
   drawTrees(r);
 
-  // Draw far cars first, then the player, then cars that have already passed
-  // the player so they correctly overlap the foreground.
+  // Traffic is drawn first and the player last, so a car that is being
+  // overtaken can never hide the player's car during a bump.
   for (int i = 0; i < MAX_CARS; i++) {
     const Car& c = cars_[i];
-    if (!c.active || c.p >= PLAYER_P) continue;
+    if (!c.active) continue;
     const int y = (int)((float)HORIZON + (float)(H - HORIZON) * c.p);
     const int half = roadHalf(y);
-    const int x = CX + (int)((float)c.lane * (float)half * 0.58f);
+    const int x =
+        roadCenterX(y) + (int)((float)c.lane * (float)half * 0.58f);
     drawCar(r, x, y, 0.30f + 0.95f * c.p, c.color, false, false);
   }
 
-  if (gameOver_) drawSmoke(r, now);
-  drawCar(r, (int)playerX_, PLAYER_Y, 1.05f, C_PLAYER, true,
-          left || right);
+  drawDust(r, now);
 
-  for (int i = 0; i < MAX_CARS; i++) {
-    const Car& c = cars_[i];
-    if (!c.active || c.p < PLAYER_P) continue;
-    const int y = (int)((float)HORIZON + (float)(H - HORIZON) * c.p);
-    const int half = roadHalf(y);
-    const int x = CX + (int)((float)c.lane * (float)half * 0.58f);
-    drawCar(r, x, y, 0.30f + 0.95f * c.p, c.color, false, false);
-  }
+  int playerDrawX = (int)playerX_;
+  if (now < bumpUntil_) playerDrawX += ((now / 40) % 2) ? 2 : -2;
+  drawCar(r, playerDrawX, PLAYER_Y, 1.05f, C_PLAYER, true, left || right);
+  drawBumpSmoke(r, now);
 
-  drawHud(r);
-  drawSteerButtons(r, left, right);
+  drawHud(r, now);
+  drawCheckpoint(r, now);
   if (gameOver_) drawGameOver(r);
+  drawSteerButtons(r, left, right);
 }
 
 uint32_t best() { return best_; }

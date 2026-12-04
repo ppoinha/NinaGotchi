@@ -145,7 +145,7 @@ void drawMenu(PetRenderer& r, const Input& in) {
   char sub1[20];
   char sub2[20];
   if (race::best() > 0) {
-    snprintf(sub0, sizeof(sub0), "BEST %05lu", (unsigned long)race::best());
+    snprintf(sub0, sizeof(sub0), "BEST %05luM", (unsigned long)race::best());
   } else {
     strcpy(sub0, "DODGE TRAFFIC");
   }

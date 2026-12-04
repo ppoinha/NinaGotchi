@@ -24,9 +24,10 @@ animated procedural scenes.  No 3D rendering and no PSRAM are required.
   sleep/wake, hungry moods, and the original MP3 cues.
 - **Learning Mode**: random letters and numbers with audio, a paper flashcard and
   the pet leaning out of the way.
-- **Arcade mini-games**: open the menu from the car tile for Race (chase-view
-  dodge racer), Breakout (touch paddle with advancing levels) and Whack-a-Mole
-  (tap the moles before the clock runs out).  Each game keeps a session best.
+- **Arcade mini-games**: open the menu from the car tile for Race (an OutRun-style
+  checkpoint racer), Breakout (touch paddle with advancing levels) and
+  Whack-a-Mole (tap the moles before the clock runs out).  Each game keeps a
+  session best.
 - **CYD-friendly rendering**: two 259x120 sprite strips instead of a 124 KB
   framebuffer, magenta-keyed sprites in LittleFS, one decoded expression frame
   cached in RAM.
@@ -94,8 +95,9 @@ pipeline and memory budget.
 - **1A / X** – toggle Learning Mode.  A random letter or number appears on a
   flashcard and its sound plays every 3 seconds.
 - **GAMES (little car)** – open the arcade menu and pick a card:
-  - **Race** – touch the left or right half of the playfield (the arrow buttons
-    are the visual hint) to steer, dodge traffic, and tap after a crash to retry.
+  - **Race** – OutRun-style checkpoint run: steer through the curves and dodge
+    traffic to reach each checkpoint before the clock runs out.  Bumps scrub
+    speed instead of ending the run; tap after time-up to retry.
   - **Breakout** – drag anywhere in the playfield to move the paddle; clear the
     wall to advance to the next, harder level.
   - **Whack-a-Mole** – tap the moles as they pop out of the holes; gold moles
