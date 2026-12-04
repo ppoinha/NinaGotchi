@@ -37,6 +37,14 @@ constexpr float FL_ACTIVE_Y = 192.0f;
 constexpr float FR_ACTIVE_X = 151.0f;
 constexpr float FR_ACTIVE_Y = 192.0f;
 
+// The sides below the flipper pivots are sealed with a sloped guide, so the only
+// way out is the centre drain between the flipper tips.
+constexpr float SIDE_GUIDE_Y = 188.0f;
+constexpr float FLOOR_Y = 230.0f;
+constexpr float DRAIN_L = 108.0f;
+constexpr float DRAIN_R = 151.0f;
+constexpr float BALL_REST_Y = (float)(H - 23);  // sitting on the spring cap
+
 // ---- Palette (RGB565) -----------------------------------------------------
 constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
@@ -62,6 +70,9 @@ constexpr uint16_t C_BALL_HI = TFT_WHITE;
 constexpr uint16_t C_BALL_LO = rgb565(150, 170, 200);
 constexpr uint16_t C_FLIP = rgb565(240, 120, 60);
 constexpr uint16_t C_FLIP_HI = rgb565(255, 206, 130);
+constexpr uint16_t C_SPRING = rgb565(232, 186, 84);
+constexpr uint16_t C_SPRING_HI = rgb565(255, 238, 160);
+constexpr uint16_t C_DEAD = rgb565(12, 10, 28);
 
 constexpr int BUMPER_COUNT = 5;
 constexpr float BUMPER_X[BUMPER_COUNT] = {72, 187, 130, 56, 203};
@@ -168,6 +179,33 @@ void collideFlipper(float ax, float ay, float bx, float by, bool active) {
   }
 }
 
+void collideStaticSegment(float ax, float ay, float bx, float by, float rest) {
+  float cx, cy;
+  closestOnSegment(ballX_, ballY_, ax, ay, bx, by, cx, cy);
+  float dx = ballX_ - cx;
+  float dy = ballY_ - cy;
+  const float minD = BALL_R + 3.0f;
+  float d2 = dx * dx + dy * dy;
+  if (d2 >= minD * minD) return;
+
+  float d = sqrtf(d2);
+  if (d < 0.001f) {
+    dx = 0.0f;
+    dy = -1.0f;
+    d = 1.0f;
+  }
+  const float nx = dx / d;
+  const float ny = dy / d;
+  ballX_ = cx + nx * minD;
+  ballY_ = cy + ny * minD;
+
+  const float vn = vx_ * nx + vy_ * ny;
+  if (vn < 0.0f) {
+    vx_ -= (1.0f + rest) * vn * nx;
+    vy_ -= (1.0f + rest) * vn * ny;
+  }
+}
+
 void collideBumpers(uint32_t now) {
   for (int i = 0; i < BUMPER_COUNT; i++) {
     float dx = ballX_ - BUMPER_X[i];
@@ -221,7 +259,7 @@ void drain(uint32_t now) {
   phase_ = Phase::Ready;
   serveAt_ = now + SERVE_MS;
   ballX_ = CX;
-  ballY_ = 160;
+  ballY_ = BALL_REST_Y;
   vx_ = 0.0f;
   vy_ = 0.0f;
   acc_ = 0.0f;
@@ -243,6 +281,28 @@ void step(uint32_t now) {
   if (ballY_ < CEIL + BALL_R) {
     ballY_ = CEIL + BALL_R;
     vy_ = fabsf(vy_) * 0.8f;
+  }
+
+  // Sealed side funnels: the ball can only leave through the centre drain.
+  collideStaticSegment(WALL_L, SIDE_GUIDE_Y, FL_PIVOT_X, FL_PIVOT_Y, 0.7f);
+  collideStaticSegment(FL_PIVOT_X, FL_PIVOT_Y, FL_PIVOT_X, (float)H, 0.7f);
+  collideStaticSegment(WALL_R, SIDE_GUIDE_Y, FR_PIVOT_X, FR_PIVOT_Y, 0.7f);
+  collideStaticSegment(FR_PIVOT_X, FR_PIVOT_Y, FR_PIVOT_X, (float)H, 0.7f);
+
+  // Solid floor either side of the centre drain, so a ball can never slip down
+  // an outlane.  Only the gap between the flipper tips leads out of the table.
+  collideStaticSegment(WALL_L, FLOOR_Y, DRAIN_L, FLOOR_Y, 0.35f);
+  collideStaticSegment(DRAIN_R, FLOOR_Y, WALL_R, FLOOR_Y, 0.35f);
+
+  // Safety: never let the ball settle outside the guides.
+  if (ballY_ > FL_PIVOT_Y) {
+    if (ballX_ < FL_PIVOT_X + BALL_R) {
+      ballX_ = FL_PIVOT_X + BALL_R;
+      if (vx_ < 0.0f) vx_ = -vx_;
+    } else if (ballX_ > FR_PIVOT_X - BALL_R) {
+      ballX_ = FR_PIVOT_X - BALL_R;
+      if (vx_ > 0.0f) vx_ = -vx_;
+    }
   }
 
   collideBumpers(now);
@@ -273,6 +333,52 @@ void drawSegment(PetRenderer& r, float ax, float ay, float bx, float by,
     r.fillSmoothCircle((int)(ax + (bx - ax) * t), (int)(ay + (by - ay) * t),
                        radius, color);
   }
+}
+
+void drawSidePanels(PetRenderer& r) {
+  // Solid dead zones so the eye reads the sides as table edge, not outlanes.
+  r.fillTriangle(WALL_L, SIDE_GUIDE_Y, FL_PIVOT_X, FL_PIVOT_Y, FL_PIVOT_X, H,
+                 C_DEAD);
+  r.fillTriangle(WALL_L, SIDE_GUIDE_Y, FL_PIVOT_X, H, WALL_L, H, C_DEAD);
+  r.fillTriangle(WALL_R, SIDE_GUIDE_Y, FR_PIVOT_X, FR_PIVOT_Y, FR_PIVOT_X, H,
+                 C_DEAD);
+  r.fillTriangle(WALL_R, SIDE_GUIDE_Y, FR_PIVOT_X, H, WALL_R, H, C_DEAD);
+
+  drawSegment(r, WALL_L, SIDE_GUIDE_Y, FL_PIVOT_X, FL_PIVOT_Y, 3, C_WALL);
+  drawSegment(r, FL_PIVOT_X, FL_PIVOT_Y, FL_PIVOT_X, H, 3, C_WALL);
+  drawSegment(r, WALL_R, SIDE_GUIDE_Y, FR_PIVOT_X, FR_PIVOT_Y, 3, C_WALL);
+  drawSegment(r, FR_PIVOT_X, FR_PIVOT_Y, FR_PIVOT_X, H, 3, C_WALL);
+  drawSegment(r, WALL_L, SIDE_GUIDE_Y, FL_PIVOT_X, FL_PIVOT_Y, 1, C_WALL_HI);
+  drawSegment(r, FL_PIVOT_X, FL_PIVOT_Y, FL_PIVOT_X, H, 1, C_WALL_HI);
+  drawSegment(r, WALL_R, SIDE_GUIDE_Y, FR_PIVOT_X, FR_PIVOT_Y, 1, C_WALL_HI);
+  drawSegment(r, FR_PIVOT_X, FR_PIVOT_Y, FR_PIVOT_X, H, 1, C_WALL_HI);
+
+  // Solid floor outside the centre drain; the only exit is between the tips.
+  const int fy = (int)FLOOR_Y;
+  r.fillRect(WALL_L, fy, (int)DRAIN_L - WALL_L, H - fy, C_DEAD);
+  r.fillRect((int)DRAIN_R, fy, WALL_R - (int)DRAIN_R, H - fy, C_DEAD);
+  drawSegment(r, WALL_L, FLOOR_Y, DRAIN_L, FLOOR_Y, 2, C_WALL);
+  drawSegment(r, DRAIN_R, FLOOR_Y, WALL_R, FLOOR_Y, 2, C_WALL);
+  drawSegment(r, WALL_L, FLOOR_Y, DRAIN_L, FLOOR_Y, 1, C_WALL_HI);
+  drawSegment(r, DRAIN_R, FLOOR_Y, WALL_R, FLOOR_Y, 1, C_WALL_HI);
+}
+
+void drawSpring(PetRenderer& r, uint32_t now) {
+  const int baseY = H - 4;
+  r.fillRect(CX - 12, baseY, 24, 3, C_WALL);
+  r.fillRect(CX - 10, baseY - 1, 20, 1, C_WALL_HI);
+
+  const int top = H - 18;
+  const int wobble =
+      (phase_ == Phase::Ready) ? (int)(2.0f * sinf((float)now / 90.0f)) : 0;
+  for (int i = 0; i < 4; i++) {
+    const int y = top + 4 + i * 3 + wobble;
+    const int w = 4 + i * 2;
+    r.fillRect(CX - w, y, w * 2, 1, C_SPRING);
+  }
+  const int capY = top + wobble;
+  r.fillRoundRect(CX - 9, capY, 18, 4, 2, C_WALL_HI);
+  r.fillRect(CX - 7, capY + 1, 14, 1, C_SPRING_HI);
 }
 
 void drawFlipper(PetRenderer& r, bool left) {
@@ -311,6 +417,8 @@ void draw(PetRenderer& r, uint32_t now) {
              C_WALL);
   r.fillRect(WALL_L, TOP, 1, H - TOP, C_WALL_HI);
 
+  drawSidePanels(r);
+
   // Bumpers with a hit flash.
   for (int i = 0; i < BUMPER_COUNT; i++) {
     const bool hit = bumperHitAt_[i] != 0 && now - bumperHitAt_[i] < 110;
@@ -326,6 +434,7 @@ void draw(PetRenderer& r, uint32_t now) {
 
   drawFlipper(r, true);
   drawFlipper(r, false);
+  drawSpring(r, now);
 
   // Ball with a soft shadow and a specular dot.
   r.fillSmoothCircle((int)ballX_ + 2, (int)ballY_ + 2, (int)BALL_R, C_SHADOW);
@@ -373,7 +482,7 @@ void start(uint32_t now) {
   if (score_ > best_) best_ = score_;
   phase_ = Phase::Ready;
   ballX_ = CX;
-  ballY_ = 160;
+  ballY_ = BALL_REST_Y;
   vx_ = 0.0f;
   vy_ = 0.0f;
   acc_ = 0.0f;
@@ -407,9 +516,10 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
     if ((int32_t)(now - serveAt_) >= 0) {
       phase_ = Phase::Play;
       ballX_ = CX;
-      ballY_ = 160;
-      vx_ = (float)random(-45, 46);
-      vy_ = -270.0f;
+      ballY_ = BALL_REST_Y;
+      // The spring gives every serve a different angle and power.
+      vx_ = (float)random(-70, 71);
+      vy_ = -(240.0f + (float)random(0, 90));
       acc_ = 0.0f;
     }
   } else {

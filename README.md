@@ -108,9 +108,11 @@ pipeline and memory budget.
   - **Shooter** – hold the left or right half of the playfield to slide the ship;
     it fires automatically at the descending aliens.  Three lives, endless waves.
   - **Simon** – watch the four pads flash, then tap them back in the same order.
-    Each successful round adds one more pad to the sequence.
+    The whole pad is tappable and the game waits for you; each successful round
+    adds one more pad to the sequence.
   - **Pinball** – hold the left or right half of the playfield to flip that
-    paddle.  Bumpers score points; the drain costs one of three balls.
+    paddle.  A spring serves each ball at a random angle, the sides are sealed,
+    and bumpers score points; the centre drain costs one of three balls.
   - **Match 3** – tap a gem, then a neighbour, to swap them.  Lines of three or
     more clear and cascade; the board reshuffles when it runs out of moves.
   - **Tower** – tap to drop the sliding block.  The overhang is trimmed away, so

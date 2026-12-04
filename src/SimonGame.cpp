@@ -78,6 +78,12 @@ int inputIdx_ = 0;
 int tapPad_ = -1;
 uint32_t tapAt_ = 0;
 uint32_t pauseUntil_ = 0;
+uint32_t inputUnlockAt_ = 0;
+
+// A shuffled bag of two of each colour keeps the sequence balanced and varied
+// instead of relying on a bare random() draw.
+uint8_t bag_[8];
+int bagPos_ = 8;
 uint32_t score_ = 0;
 uint32_t best_ = 0;
 uint32_t overAt_ = 0;
@@ -97,12 +103,47 @@ int padX(int i) { return GRID_X + (i % 2) * (PAD_W + GAP_X); }
 int padY(int i) { return GRID_Y + (i / 2) * (PAD_H + GAP_Y); }
 
 int padAt(int x, int y) {
+  // The glow border is part of the pad too, so the whole coloured square is
+  // tappable rather than just the painted middle.
+  constexpr int M = 4;
   for (int i = 0; i < 4; i++) {
     const int px = padX(i);
     const int py = padY(i);
-    if (x >= px && x < px + PAD_W && y >= py && y < py + PAD_H) return i;
+    if (x >= px - M && x < px + PAD_W + M && y >= py - M &&
+        y < py + PAD_H + M) {
+      return i;
+    }
   }
   return -1;
+}
+
+void refillBag() {
+  for (int i = 0; i < 8; i++) bag_[i] = (uint8_t)(i / 2);
+  for (int i = 7; i > 0; i--) {
+    const int j = (int)random(0, i + 1);
+    const uint8_t t = bag_[i];
+    bag_[i] = bag_[j];
+    bag_[j] = t;
+  }
+  bagPos_ = 0;
+}
+
+uint8_t nextPad() {
+  if (bagPos_ >= 8) refillBag();
+  uint8_t v = bag_[bagPos_++];
+  // Avoid an immediate repeat when a different colour is still in the bag.
+  if (len_ > 0 && v == seq_[len_ - 1]) {
+    for (int k = bagPos_; k < 8; k++) {
+      if (bag_[k] != v) {
+        const uint8_t t = bag_[bagPos_ - 1];
+        bag_[bagPos_ - 1] = bag_[k];
+        bag_[k] = t;
+        v = bag_[bagPos_ - 1];
+        break;
+      }
+    }
+  }
+  return v;
 }
 
 void beginShow(uint32_t now) {
@@ -118,7 +159,7 @@ void nextRound(uint32_t now) {
     overAt_ = now;
     return;
   }
-  seq_[len_] = (uint8_t)random(0, 4);
+  seq_[len_] = nextPad();
   ++len_;
   beginShow(now);
 }
@@ -161,7 +202,7 @@ void draw(PetRenderer& r, uint32_t now) {
   r.fillRect(W - 12, H - 14, 2, 2, C_HUD_LINE);
 
   const int lit =
-      (phase_ == Phase::Show && flashOn_) ? flashIdx_ : -1;
+      (phase_ == Phase::Show && flashOn_) ? (int)seq_[flashIdx_] : -1;
   const int tapped =
       (tapPad_ >= 0 && now - tapAt_ < TAP_MS) ? tapPad_ : -1;
   for (int i = 0; i < 4; i++) {
@@ -214,13 +255,16 @@ void draw(PetRenderer& r, uint32_t now) {
 
 void start(uint32_t now) {
   if (score_ > best_) best_ = score_;
+  len_ = 0;
+  bagPos_ = 8;  // fresh shuffle each run
+  seq_[0] = nextPad();
   len_ = 1;
-  seq_[0] = (uint8_t)random(0, 4);
   inputIdx_ = 0;
   tapPad_ = -1;
   score_ = 0;
   newBest_ = false;
   overAt_ = 0;
+  inputUnlockAt_ = 0;
   beginShow(now);
 }
 
@@ -237,6 +281,8 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
         if (flashIdx_ >= len_) {
           phase_ = Phase::Input;
           inputIdx_ = 0;
+          // Ignore a tap that was already on its way as the last pad went dark.
+          inputUnlockAt_ = now + 120;
         } else {
           flashOn_ = true;
         }
@@ -245,7 +291,7 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
   } else if (phase_ == Phase::Pause) {
     if ((int32_t)(now - pauseUntil_) >= 0) nextRound(now);
   } else if (phase_ == Phase::Input) {
-    if (in.pressed) {
+    if (in.pressed && (int32_t)(now - inputUnlockAt_) >= 0) {
       const int p = padAt(in.x, in.y);
       if (p >= 0) {
         if (p == seq_[inputIdx_]) {

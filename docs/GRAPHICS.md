@@ -275,9 +275,15 @@ stay crisp at every distance.
 - A 2x2 grid of 104x86 pads uses the classic red/green/blue/yellow set.  The
   sequence is shown one pad at a time (330 ms on, 150 ms off) with a glow, then
   the player repeats it by tapping.
+- The whole coloured square is the hit target (including the glow border), and
+  input has no time limit: the game waits for the player and only ends when a
+  pad other than the expected one is tapped.  A 120 ms guard after the last
+  flash ignores a tap that was already on its way.
 - A correct tap lights the pad for 140 ms.  Completing a round scores the round
-  number, pauses briefly, appends one random pad and replays the longer
-  sequence.  A wrong pad ends the run.
+  number, pauses briefly, appends one pad and replays the longer sequence.
+- Pads are drawn from a shuffled bag holding two of each colour, so the sequence
+  is balanced and varied, and an immediate repeat is avoided while another
+  colour is available.
 - The sequence lives in a fixed 32-byte array, so the game adds no heap and the
   score is simply the number of completed rounds.
 
@@ -288,6 +294,10 @@ stay crisp at every distance.
 - Two flippers pivot at the outer edges and point inward, leaving the drain gap
   in the middle.  Holding the left or right half of the playfield eases the
   matching flipper up; releasing lets it fall back.
+- The side funnels and a solid floor outside the flipper tips seal the table, so
+  there are no outlanes: the only way out is the centre drain between the tips.
+- A spring at the bottom launches each ball with a random horizontal angle and
+  power, so no two serves start the same way.
 - Five bumpers reflect the ball with a 0.9 restitution and a small impulse,
   scoring 100 points each with a 90 ms cooldown.
 - The ball uses gravity plus 1/120 s substeps (capped at ten per frame) so it
