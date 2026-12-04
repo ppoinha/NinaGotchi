@@ -189,8 +189,10 @@ mood-3 sound cue (`onorain.mp3`) is part of the original personality.
 ## Arcade mini-games
 
 The fifth sidebar button (little car icon, labelled `GAMES`) opens an arcade
-menu with four cards.  The shell (`src/Arcade.cpp`) and all four games use the
-same `PetRenderer` interface as the pet; there is no second renderer.
+menu with eight cards in two columns.  The shell (`src/Arcade.cpp`) and all
+eight games use the same `PetRenderer` interface as the pet; there is no second
+renderer.  Cards are 120x42 with a 24 px icon, a size-2 title and a size-1
+subtitle showing the session best (or a short tagline before the first play).
 
 - `clearScene()` fills the existing strips (or the panel in direct mode), so a
   game frame never allocates a framebuffer.
@@ -266,6 +268,58 @@ stay crisp at every distance.
 - Every ship, tracer, star and spark is a PetRenderer primitive, so the art
   still costs no extra heap.
 
+### Simon Says
+
+`src/SimonGame.cpp` is a four-pad sequence memory game.
+
+- A 2x2 grid of 104x86 pads uses the classic red/green/blue/yellow set.  The
+  sequence is shown one pad at a time (330 ms on, 150 ms off) with a glow, then
+  the player repeats it by tapping.
+- A correct tap lights the pad for 140 ms.  Completing a round scores the round
+  number, pauses briefly, appends one random pad and replays the longer
+  sequence.  A wrong pad ends the run.
+- The sequence lives in a fixed 32-byte array, so the game adds no heap and the
+  score is simply the number of completed rounds.
+
+### Pinball
+
+`src/PinballGame.cpp` is a compact touch pinball table.
+
+- Two flippers pivot at the outer edges and point inward, leaving the drain gap
+  in the middle.  Holding the left or right half of the playfield eases the
+  matching flipper up; releasing lets it fall back.
+- Five bumpers reflect the ball with a 0.9 restitution and a small impulse,
+  scoring 100 points each with a 90 ms cooldown.
+- The ball uses gravity plus 1/120 s substeps (capped at ten per frame) so it
+  cannot tunnel through a flipper or wall at the 430 px/s speed cap.  A slow-ball
+  nudge frees it if it settles on a tip.
+- Three balls, score/best on the HUD, and a tap-to-retry card after the drain.
+
+### Match Three
+
+`src/Match3Game.cpp` is an 8x8 candy-style match-three puzzle.
+
+- Tap a gem, then a neighbouring gem, to swap them.  The swap is rejected with a
+  short red border unless it makes a line of three or more.
+- Matched gems flash white for 160 ms, disappear, and the board compacts and
+  refills from the top.  Cascades score with a rising combo multiplier.
+- The opening board is generated without any pre-existing match, and a full
+  `hasMove()` scan reshuffles it if no swap is available.  The game is endless;
+  the session best is the score reached.
+
+### Tower Stacker
+
+`src/TowerGame.cpp` is a one-tap block stacker.
+
+- A block slides left/right above the tower, speeding up from 118 to 330 px/s as
+  the stack grows.  Tapping drops it onto the block below.
+- The overlap becomes the new width, so an off-centre drop trims the overhang and
+  narrows the tower.  A near-perfect drop keeps the full width and flashes
+  `PERFECT`.
+- The camera scrolls once the tower passes the middle of the screen, keeping the
+  newest block around y=96.  A drop with less than 4 px of overlap ends the run.
+- Height is the score; the game-over card shows the height, best and retry.
+
 Because the games reuse the two display strips and the pet frame cache, the
 memory budget above does not change.  They obey the same 50 ms frame pacer and
 print the same `[loop]` diagnostics.  Entering the arcade stops any pet MP3; the
@@ -308,10 +362,13 @@ keep those hitches rare.
 - [ ] On hardware: confirm `[render] strips=ok (...) cache=ok assets=ok`.
 - [ ] On hardware: measure `[loop]` FPS and `frame` time; target >= 15 FPS.
 - [ ] On hardware: touch while petting/feeding/shaking and while sleeping.
-- [ ] On hardware: open GAMES, play all four cards, return with MENU, then
+- [ ] On hardware: open GAMES, play all eight cards, return with MENU, then
       press GAMES again to get back to the pet.
 - [ ] On hardware: race steering/curves, checkpoint bonus, traffic slowdown and
       time-up retry; Breakout's left/right paddle steering and level advance;
       Whack-a-Mole taps all register at the expected spots; Shooter steering,
       banking, auto-fire, collision lives and retry.
+- [ ] On hardware: Simon sequence display and pad taps; Pinball flippers,
+      bumpers and drain; Match 3 swaps, cascades and reshuffle; Tower drop,
+      overhang trim and game over.
 - [ ] On hardware: unplug LittleFS (empty FS) and confirm the fallback pet.

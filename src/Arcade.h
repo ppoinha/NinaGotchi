@@ -6,8 +6,8 @@
 #include "graphics/PetRenderer.h"
 
 // Tiny arcade shell for the CYD playfield.  The fifth sidebar tile opens a menu
-// with four games; each game draws through the same PetRenderer strips, so the
-// shell adds no framebuffer or sprite memory.
+// with eight games in two columns; each game draws through the same
+// PetRenderer strips, so the shell adds no framebuffer or sprite memory.
 namespace arcade {
 
 // Show the game menu.  Called when the sidebar opens the arcade.

@@ -24,10 +24,13 @@ animated procedural scenes.  No 3D rendering and no PSRAM are required.
   sleep/wake, hungry moods, and the original MP3 cues.
 - **Learning Mode**: random letters and numbers with audio, a paper flashcard and
   the pet leaning out of the way.
-- **Arcade mini-games**: open the menu from the car tile for Race (an OutRun-style
-  checkpoint racer), Breakout (left/right paddle with advancing levels),
-  Whack-a-Mole (tap the moles before the clock runs out) and Shooter (a
-  Galaga-style auto-firing space shooter).  Each game keeps a session best.
+- **Arcade mini-games**: open the menu from the car tile for eight games in two
+  columns — Race (an OutRun-style checkpoint racer), Breakout (left/right paddle
+  with advancing levels), Whack-a-Mole (tap the moles before the clock runs out),
+  Shooter (a Galaga-style auto-firing space shooter), Simon Says (repeat the
+  flashing sequence), Pinball (flippers, bumpers and three balls), Match Three
+  (swap gems for cascades) and Tower Stacker (drop blocks and trim the overhang).
+  Each game keeps a session best.
 - **CYD-friendly rendering**: two 259x120 sprite strips instead of a 124 KB
   framebuffer, magenta-keyed sprites in LittleFS, one decoded expression frame
   cached in RAM.
@@ -104,6 +107,14 @@ pipeline and memory budget.
     are worth more.  The round lasts 45 seconds.
   - **Shooter** – hold the left or right half of the playfield to slide the ship;
     it fires automatically at the descending aliens.  Three lives, endless waves.
+  - **Simon** – watch the four pads flash, then tap them back in the same order.
+    Each successful round adds one more pad to the sequence.
+  - **Pinball** – hold the left or right half of the playfield to flip that
+    paddle.  Bumpers score points; the drain costs one of three balls.
+  - **Match 3** – tap a gem, then a neighbour, to swap them.  Lines of three or
+    more clear and cascade; the board reshuffles when it runs out of moves.
+  - **Tower** – tap to drop the sliding block.  The overhang is trimmed away, so
+    the tower narrows; a complete miss ends the run.
   The **MENU** pill returns to the cards, and pressing **GAMES** again returns
   to Nina.
 - **Tap anywhere** – wake her from sleep.
@@ -122,6 +133,10 @@ src/
   BreakoutGame.h/.cpp       brick breaker with advancing levels
   MoleGame.h/.cpp           whack-a-mole with touch hit tests
   ShooterGame.h/.cpp        auto-firing space shooter
+  SimonGame.h/.cpp          Simon Says sequence memory
+  PinballGame.h/.cpp        touch pinball with flippers and bumpers
+  Match3Game.h/.cpp         match-three gem puzzle
+  TowerGame.h/.cpp          block-stacking tower
   audio.cpp/.h              DF1201S wrapper (unchanged behaviour)
   graphics/
     PetRenderer.h/.cpp      strips, PNG decode/cache, keyed blit, overlays
@@ -150,7 +165,8 @@ If `assets=FAIL`, run `pio run -e esp32dev -t uploadfs`.  The renderer tries
 created does it fall back to direct panel drawing (slower but functional).
 
 The arcade games reuse the same strips and frame pacer.  Road and cars, bricks,
-paddle and ball, the mole grid, and the shooter's ships and bullets are all
+paddle and ball, the mole grid, the shooter's ships and bullets, Simon pads,
+pinball flippers and bumpers, match-three gems and tower blocks are all
 vector-drawn, so they allocate no extra heap and the pet's memory layout is
 unchanged while playing.
 
