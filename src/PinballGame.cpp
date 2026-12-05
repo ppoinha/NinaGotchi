@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace pinball {
 namespace {
 
@@ -239,6 +241,7 @@ void collideBumpers(uint32_t now) {
       if (score_ > best_) {
         best_ = score_;
         newBest_ = true;
+        highscores::submit(highscores::Pinball, best_);
       }
     }
   }
@@ -253,7 +256,9 @@ void drain(uint32_t now) {
     if (score_ > best_) {
       best_ = score_;
       newBest_ = true;
+      highscores::submit(highscores::Pinball, best_);
     }
+    highscores::flush();
     return;
   }
   phase_ = Phase::Ready;
@@ -466,12 +471,9 @@ void draw(PetRenderer& r, uint32_t now) {
     r.drawText("GAME OVER", CX, y + 22, 2, C_ACCENT);
     snprintf(buf, sizeof(buf), "SCORE %lu", (unsigned long)score_);
     r.drawText(buf, CX, y + 48, 2, C_TEXT);
-    if (newBest_) {
-      r.drawText("NEW BEST!", CX, y + 68, 1, C_GOLD);
-    } else {
-      snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
-      r.drawText(buf, CX, y + 68, 1, C_GOLD);
-    }
+    snprintf(buf, sizeof(buf), newBest_ ? "NEW BEST %lu" : "HI %lu",
+             (unsigned long)best_);
+    r.drawText(buf, CX, y + 68, 1, C_GOLD);
     r.drawText("TAP TO RETRY", CX, y + 88, 1, C_MUTED);
   }
 }
@@ -479,7 +481,11 @@ void draw(PetRenderer& r, uint32_t now) {
 }  // namespace
 
 void start(uint32_t now) {
-  if (score_ > best_) best_ = score_;
+  if (score_ > best_) {
+    best_ = score_;
+    highscores::submit(highscores::Pinball, best_);
+  }
+  best_ = highscores::get(highscores::Pinball);
   phase_ = Phase::Ready;
   ballX_ = CX;
   ballY_ = BALL_REST_Y;
@@ -552,6 +558,6 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
   draw(r, now);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Pinball); }
 
 }  // namespace pinball

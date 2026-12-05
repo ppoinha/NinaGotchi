@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace simon {
 namespace {
 
@@ -170,7 +172,9 @@ void finish(uint32_t now) {
   if (score_ > best_) {
     best_ = score_;
     newBest_ = true;
+    highscores::submit(highscores::Simon, best_);
   }
+  highscores::flush();
 }
 
 // ---- Drawing --------------------------------------------------------------
@@ -241,12 +245,9 @@ void draw(PetRenderer& r, uint32_t now) {
     r.drawText("GAME OVER", W / 2, y + 22, 2, C_ACCENT);
     snprintf(buf, sizeof(buf), "ROUNDS %lu", (unsigned long)score_);
     r.drawText(buf, W / 2, y + 48, 2, C_TEXT);
-    if (newBest_) {
-      r.drawText("NEW BEST!", W / 2, y + 68, 1, C_GOLD);
-    } else {
-      snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
-      r.drawText(buf, W / 2, y + 68, 1, C_GOLD);
-    }
+    snprintf(buf, sizeof(buf), newBest_ ? "NEW BEST %lu" : "HI %lu",
+             (unsigned long)best_);
+    r.drawText(buf, W / 2, y + 68, 1, C_GOLD);
     r.drawText("TAP TO RETRY", W / 2, y + 88, 1, C_MUTED);
   }
 }
@@ -254,7 +255,11 @@ void draw(PetRenderer& r, uint32_t now) {
 }  // namespace
 
 void start(uint32_t now) {
-  if (score_ > best_) best_ = score_;
+  if (score_ > best_) {
+    best_ = score_;
+    highscores::submit(highscores::Simon, best_);
+  }
+  best_ = highscores::get(highscores::Simon);
   len_ = 0;
   bagPos_ = 8;  // fresh shuffle each run
   seq_[0] = nextPad();
@@ -303,6 +308,7 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
             if (score_ > best_) {
               best_ = score_;
               newBest_ = true;
+              highscores::submit(highscores::Simon, best_);
             }
             phase_ = Phase::Pause;
             pauseUntil_ = now + PAUSE_MS;
@@ -317,6 +323,6 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
   draw(r, now);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Simon); }
 
 }  // namespace simon

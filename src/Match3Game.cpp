@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace match3 {
 namespace {
 
@@ -213,7 +215,10 @@ void beginClear(uint32_t now) {
   if (findMatches(m)) {
     memcpy(clearMask_, m, sizeof(clearMask_));
     score_ += (uint32_t)countMask() * 10u * (uint32_t)combo_;
-    if (score_ > best_) best_ = score_;
+    if (score_ > best_) {
+      best_ = score_;
+      highscores::submit(highscores::Match3, best_);
+    }
     phase_ = Phase::Clear;
     phaseAt_ = now;
   } else {
@@ -328,7 +333,7 @@ void draw(PetRenderer& r, uint32_t now) {
     snprintf(buf, sizeof(buf), "COMBO x%d", combo_);
     r.drawText(buf, 120, 12, 1, C_GOLD);
   } else {
-    snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
+    snprintf(buf, sizeof(buf), "HI %lu", (unsigned long)best_);
     r.drawText(buf, 120, 12, 1, C_MUTED);
   }
 
@@ -338,7 +343,11 @@ void draw(PetRenderer& r, uint32_t now) {
 }  // namespace
 
 void start(uint32_t now) {
-  if (score_ > best_) best_ = score_;
+  if (score_ > best_) {
+    best_ = score_;
+    highscores::submit(highscores::Match3, best_);
+  }
+  best_ = highscores::get(highscores::Match3);
   do {
     fillNoMatch();
   } while (!hasMove());
@@ -390,6 +399,6 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
   draw(r, now);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Match3); }
 
 }  // namespace match3

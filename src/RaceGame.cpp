@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace race {
 namespace {
 
@@ -521,12 +523,9 @@ void drawGameOver(PetRenderer& r) {
   r.drawText(buf, CX, y + 58, 2, C_UI_TEXT);
   snprintf(buf, sizeof(buf), "CHECKPOINTS %d", checkpoints_);
   r.drawText(buf, CX, y + 76, 1, C_UI_TEXT);
-  if (newBest_) {
-    r.drawText("NEW BEST!", CX, y + 89, 1, C_SUN);
-  } else {
-    snprintf(buf, sizeof(buf), "BEST %lu M", (unsigned long)best_);
-    r.drawText(buf, CX, y + 89, 1, C_SUN);
-  }
+  snprintf(buf, sizeof(buf), newBest_ ? "NEW BEST %lu M" : "HI %lu M",
+           (unsigned long)best_);
+  r.drawText(buf, CX, y + 89, 1, C_SUN);
   r.drawText("TAP TO RETRY", CX, y + 104, 1, C_UI_TEXT);
 }
 
@@ -607,6 +606,7 @@ void bump(uint32_t now, float otherX) {
 }  // namespace
 
 void start(uint32_t now) {
+  best_ = highscores::get(highscores::Race);
   for (int i = 0; i < MAX_CARS; i++) {
     cars_[i].active = false;
     cars_[i].bumped = false;
@@ -674,6 +674,7 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right, bool tapped) {
     if (score_ > best_) {
       best_ = score_;
       newBest_ = true;
+      highscores::submit(highscores::Race, best_);
     }
 
     // A checkpoint extends the clock.  Test it before the time-up test so a
@@ -692,6 +693,7 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right, bool tapped) {
       timeUp_ = true;
       gameOverAt_ = now;
       offRoad_ = false;
+      highscores::flush();
     }
 
     if (!gameOver_) {
@@ -758,6 +760,6 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right, bool tapped) {
   drawSteerButtons(r, left, right);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Race); }
 
 }  // namespace race

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace tower {
 namespace {
 
@@ -114,7 +116,9 @@ void drop(uint32_t now) {
     if (score_ > best_) {
       best_ = score_;
       newBest_ = true;
+      highscores::submit(highscores::Tower, best_);
     }
+    highscores::flush();
     return;
   }
 
@@ -127,6 +131,7 @@ void drop(uint32_t now) {
   if (score_ > best_) {
     best_ = score_;
     newBest_ = true;
+    highscores::submit(highscores::Tower, best_);
   }
   perfect_ = perfect;
   perfectAt_ = now;
@@ -144,6 +149,7 @@ void drop(uint32_t now) {
   if (count_ >= MAX_BLOCKS) {
     over_ = true;
     overAt_ = now;
+    highscores::flush();
   }
 }
 
@@ -223,12 +229,9 @@ void draw(PetRenderer& r, uint32_t now) {
     r.drawText("GAME OVER", W / 2, y + 22, 2, C_ACCENT);
     snprintf(buf, sizeof(buf), "HEIGHT %lu", (unsigned long)score_);
     r.drawText(buf, W / 2, y + 48, 2, C_TEXT);
-    if (newBest_) {
-      r.drawText("NEW BEST!", W / 2, y + 68, 1, C_GOLD);
-    } else {
-      snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
-      r.drawText(buf, W / 2, y + 68, 1, C_GOLD);
-    }
+    snprintf(buf, sizeof(buf), newBest_ ? "NEW BEST %lu" : "HI %lu",
+             (unsigned long)best_);
+    r.drawText(buf, W / 2, y + 68, 1, C_GOLD);
     r.drawText("TAP TO RETRY", W / 2, y + 88, 1, C_MUTED);
   }
 }
@@ -236,7 +239,11 @@ void draw(PetRenderer& r, uint32_t now) {
 }  // namespace
 
 void start(uint32_t now) {
-  if (score_ > best_) best_ = score_;
+  if (score_ > best_) {
+    best_ = score_;
+    highscores::submit(highscores::Tower, best_);
+  }
+  best_ = highscores::get(highscores::Tower);
   blocks_[0].x = ((float)W - BASE_W) * 0.5f;
   blocks_[0].w = BASE_W;
   count_ = 1;
@@ -276,6 +283,6 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
   draw(r, now);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Tower); }
 
 }  // namespace tower

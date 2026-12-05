@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "BreakoutGame.h"
+#include "HighScores.h"
 #include "Match3Game.h"
 #include "MoleGame.h"
 #include "PinballGame.h"
@@ -32,6 +33,7 @@ constexpr uint16_t C_TEXT = TFT_WHITE;
 constexpr uint16_t C_MUTED = rgb565(150, 164, 186);
 constexpr uint16_t C_ACCENT = rgb565(255, 96, 148);
 constexpr uint16_t C_ACCENT_DIM = rgb565(112, 50, 72);
+constexpr uint16_t C_GOLD = rgb565(255, 214, 90);
 constexpr uint16_t C_SHADOW = rgb565(5, 7, 12);
 constexpr uint16_t C_MENU_BG = rgb565(18, 26, 44);
 constexpr uint16_t C_MENU_LINE = rgb565(76, 100, 138);
@@ -86,8 +88,15 @@ constexpr int CARD_GAP_Y = 6;
 constexpr int CARD_X0 = 6;
 constexpr int CARD_Y0 = 30;
 
+// The little "HI" pill opens the high-score table from the menu.
+constexpr int HI_X = 6;
+constexpr int HI_Y = 1;
+constexpr int HI_W = 44;
+constexpr int HI_H = 22;
+
 enum class Screen {
   Menu,
+  Scores,
   Race,
   Breakout,
   Mole,
@@ -108,6 +117,11 @@ void textLeft(PetRenderer& r, const char* s, int x, int y, uint8_t size,
   r.drawText(s, x + textWidth(s, size) / 2, y, size, color);
 }
 
+void textRight(PetRenderer& r, const char* s, int x, int y, uint8_t size,
+               uint16_t color) {
+  r.drawText(s, x - textWidth(s, size) / 2, y, size, color);
+}
+
 int cardX(int index) {
   return CARD_X0 + (index % CARD_COLS) * (CARD_W + CARD_GAP_X);
 }
@@ -120,6 +134,11 @@ bool inCard(int index, int x, int y) {
   const int cx = cardX(index);
   const int cy = cardY(index);
   return x >= cx && x < cx + CARD_W && y >= cy && y < cy + CARD_H;
+}
+
+bool onHiButton(const Input& in) {
+  return in.x >= HI_X && in.x < HI_X + HI_W && in.y >= HI_Y &&
+         in.y < HI_Y + HI_H;
 }
 
 // ---- Card icons -----------------------------------------------------------
@@ -236,6 +255,55 @@ void drawCard(PetRenderer& r, int index, const char* title,
   textLeft(r, subtitle, x + 33, y + 27, 1, C_MUTED);
 }
 
+void drawHiButton(PetRenderer& r) {
+  r.fillRoundRect(HI_X, HI_Y, HI_W, HI_H, 8, C_MENU_BG);
+  r.fillRoundRect(HI_X + 1, HI_Y + 1, HI_W - 2, HI_H - 2, 7,
+                  rgb565(28, 40, 64));
+  r.drawFastHLine(HI_X + 8, HI_Y + HI_H - 3, HI_W - 16, C_MENU_LINE);
+  r.drawText("HI", HI_X + HI_W / 2, HI_Y + HI_H / 2 - 1, 2, C_TEXT);
+}
+
+void drawScores(PetRenderer& r) {
+  r.clearScene(C_BG);
+  r.fillRect(0, 0, W, 62, C_BG);
+  r.fillRect(0, 62, W, 62, C_BG2);
+  r.fillRect(0, 124, W, H - 124, C_BG);
+
+  r.drawText("HI SCORES", CX, 12, 2, C_TEXT);
+  r.fillRect(10, 28, W - 20, 1, C_MENU_LINE);
+
+  static const char* const kNames[CARD_COUNT] = {
+      "RACE",   "BRICKS",  "MOLE",    "SHOOTER",
+      "SIMON",  "PINBALL", "MATCH 3", "TOWER",
+  };
+  static const highscores::Game kIds[CARD_COUNT] = {
+      highscores::Race,   highscores::Breakout, highscores::Mole,
+      highscores::Shooter, highscores::Simon,   highscores::Pinball,
+      highscores::Match3, highscores::Tower,
+  };
+  static const uint16_t kDots[CARD_COUNT] = {
+      C_ICON_BODY, C_ACCENT,   C_MOLE_LIGHT, C_SHIP,
+      C_PAD_R,     C_PB_BUMP,  C_GEM_G,      C_TOWER[0],
+  };
+
+  char buf[16];
+  for (int i = 0; i < CARD_COUNT; i++) {
+    const int y = 32 + i * 23;
+    if (i & 1) r.fillRoundRect(6, y, W - 12, 21, 6, C_BG2);
+    r.fillSmoothCircle(17, y + 10, 3, kDots[i]);
+    textLeft(r, kNames[i], 27, y + 6, 1, C_TEXT);
+    const uint32_t score = highscores::get(kIds[i]);
+    if (score > 0) {
+      snprintf(buf, sizeof(buf), "%05lu", (unsigned long)score);
+      textRight(r, buf, W - 14, y + 6, 1, C_GOLD);
+    } else {
+      textRight(r, "---", W - 14, y + 6, 1, C_MUTED);
+    }
+  }
+
+  r.drawText("TAP TO RETURN", CX, 228, 1, C_MUTED);
+}
+
 void drawMenu(PetRenderer& r, const Input& in) {
   r.clearScene(C_BG);
   r.fillRect(0, 0, W, 62, C_BG);
@@ -250,50 +318,51 @@ void drawMenu(PetRenderer& r, const Input& in) {
 
   r.drawText("ARCADE", CX + 1, 15, 2, C_SHADOW);
   r.drawText("ARCADE", CX, 14, 2, C_TEXT);
+  drawHiButton(r);
 
   char sub[8][20];
   if (race::best() > 0) {
-    snprintf(sub[0], sizeof(sub[0]), "BEST %05luM",
+    snprintf(sub[0], sizeof(sub[0]), "HI %05luM",
              (unsigned long)race::best());
   } else {
     strcpy(sub[0], "DODGE TRAFFIC");
   }
   if (breakout::best() > 0) {
-    snprintf(sub[1], sizeof(sub[1]), "BEST %05lu",
+    snprintf(sub[1], sizeof(sub[1]), "HI %05lu",
              (unsigned long)breakout::best());
   } else {
     strcpy(sub[1], "CLEAR THE WALL");
   }
   if (mole::best() > 0) {
-    snprintf(sub[2], sizeof(sub[2]), "BEST %05lu", (unsigned long)mole::best());
+    snprintf(sub[2], sizeof(sub[2]), "HI %05lu", (unsigned long)mole::best());
   } else {
     strcpy(sub[2], "TAP THE MOLES");
   }
   if (shooter::best() > 0) {
-    snprintf(sub[3], sizeof(sub[3]), "BEST %05lu",
+    snprintf(sub[3], sizeof(sub[3]), "HI %05lu",
              (unsigned long)shooter::best());
   } else {
     strcpy(sub[3], "AUTO-FIRE");
   }
   if (simon::best() > 0) {
-    snprintf(sub[4], sizeof(sub[4]), "BEST %05lu", (unsigned long)simon::best());
+    snprintf(sub[4], sizeof(sub[4]), "HI %05lu", (unsigned long)simon::best());
   } else {
     strcpy(sub[4], "REPEAT PADS");
   }
   if (pinball::best() > 0) {
-    snprintf(sub[5], sizeof(sub[5]), "BEST %05lu",
+    snprintf(sub[5], sizeof(sub[5]), "HI %05lu",
              (unsigned long)pinball::best());
   } else {
     strcpy(sub[5], "KEEP IT ALIVE");
   }
   if (match3::best() > 0) {
-    snprintf(sub[6], sizeof(sub[6]), "BEST %05lu",
+    snprintf(sub[6], sizeof(sub[6]), "HI %05lu",
              (unsigned long)match3::best());
   } else {
     strcpy(sub[6], "SWAP THE GEMS");
   }
   if (tower::best() > 0) {
-    snprintf(sub[7], sizeof(sub[7]), "BEST %05lu",
+    snprintf(sub[7], sizeof(sub[7]), "HI %05lu",
              (unsigned long)tower::best());
   } else {
     strcpy(sub[7], "STACK HIGH");
@@ -369,14 +438,18 @@ void selectGame(int index, uint32_t now) {
 
 void start(uint32_t now) {
   (void)now;
+  highscores::begin();
   screen_ = Screen::Menu;
   Serial.println("[arcade] menu");
 }
 
 void update(uint32_t now, PetRenderer& r, const Input& in) {
+  highscores::tick(now);
+
   // The in-game MENU pill wins over steering/taps, and returns to the cards
   // rather than all the way out to the pet.
   if (screen_ != Screen::Menu && in.pressed && onMenuButton(in)) {
+    highscores::flush();
     screen_ = Screen::Menu;
     Serial.println("[arcade] menu");
     drawMenu(r, in);
@@ -386,6 +459,11 @@ void update(uint32_t now, PetRenderer& r, const Input& in) {
   switch (screen_) {
     case Screen::Menu:
       if (in.pressed) {
+        if (onHiButton(in)) {
+          screen_ = Screen::Scores;
+          drawScores(r);
+          return;
+        }
         for (int i = 0; i < CARD_COUNT; i++) {
           if (inCard(i, in.x, in.y)) {
             selectGame(i, now);
@@ -394,6 +472,15 @@ void update(uint32_t now, PetRenderer& r, const Input& in) {
         }
       }
       drawMenu(r, in);
+      break;
+
+    case Screen::Scores:
+      if (in.pressed) {
+        screen_ = Screen::Menu;
+        drawMenu(r, in);
+      } else {
+        drawScores(r);
+      }
       break;
 
     case Screen::Race: {

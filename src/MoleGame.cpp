@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace mole {
 namespace {
 
@@ -143,6 +145,7 @@ void spawnMole(uint32_t now, uint32_t elapsed) {
 void finish(uint32_t now) {
   over_ = true;
   overAt_ = now;
+  highscores::flush();
   for (int i = 0; i < HOLE_COUNT; i++) holes_[i].active = false;
 }
 
@@ -305,12 +308,9 @@ void draw(PetRenderer& r, uint32_t now) {
     r.drawText("TIME UP!", CX, y + 22, 2, C_ACCENT);
     snprintf(buf, sizeof(buf), "SCORE %lu", (unsigned long)score_);
     r.drawText(buf, CX, y + 51, 2, C_TEXT);
-    if (newBest_) {
-      r.drawText("NEW BEST!", CX, y + 71, 1, C_GOLD);
-    } else {
-      snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
-      r.drawText(buf, CX, y + 71, 1, C_GOLD);
-    }
+    snprintf(buf, sizeof(buf), newBest_ ? "NEW BEST %lu" : "HI %lu",
+             (unsigned long)best_);
+    r.drawText(buf, CX, y + 71, 1, C_GOLD);
     r.drawText("TAP TO PLAY AGAIN", CX, y + 90, 1, C_TEXT);
   }
 }
@@ -318,7 +318,11 @@ void draw(PetRenderer& r, uint32_t now) {
 }  // namespace
 
 void start(uint32_t now) {
-  if (score_ > best_) best_ = score_;
+  if (score_ > best_) {
+    best_ = score_;
+    highscores::submit(highscores::Mole, best_);
+  }
+  best_ = highscores::get(highscores::Mole);
   for (int i = 0; i < HOLE_COUNT; i++) {
     holes_[i].active = false;
     holes_[i].gold = false;
@@ -367,12 +371,13 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
     if (score_ > best_) {
       best_ = score_;
       newBest_ = true;
+      highscores::submit(highscores::Mole, best_);
     }
   }
 
   draw(r, now);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Mole); }
 
 }  // namespace mole

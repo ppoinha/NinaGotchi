@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace shooter {
 namespace {
 
@@ -181,6 +183,7 @@ void loseLife(uint32_t now) {
     lives_ = 0;
     over_ = true;
     overAt_ = now;
+    highscores::flush();
   }
 }
 
@@ -511,12 +514,9 @@ void drawGameOver(PetRenderer& r, uint32_t elapsed) {
   const int wave = 1 + (int)(elapsed / WAVE_MS);
   snprintf(buf, sizeof(buf), "WAVE %d", wave > 99 ? 99 : wave);
   r.drawText(buf, CX, y + 65, 1, C_MUTED);
-  if (newBest_) {
-    r.drawText("NEW BEST!", CX, y + 80, 1, C_GOLD_LIGHT);
-  } else {
-    snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
-    r.drawText(buf, CX, y + 80, 1, C_GOLD_LIGHT);
-  }
+  snprintf(buf, sizeof(buf), newBest_ ? "NEW BEST %lu" : "HI %lu",
+           (unsigned long)best_);
+  r.drawText(buf, CX, y + 80, 1, C_GOLD_LIGHT);
   r.drawText("TAP TO RETRY", CX, y + 99, 1, C_MUTED);
 }
 
@@ -537,7 +537,11 @@ void draw(PetRenderer& r, uint32_t now, uint32_t elapsed) {
 }  // namespace
 
 void start(uint32_t now) {
-  if (score_ > best_) best_ = score_;
+  if (score_ > best_) {
+    best_ = score_;
+    highscores::submit(highscores::Shooter, best_);
+  }
+  best_ = highscores::get(highscores::Shooter);
   for (int i = 0; i < MAX_BULLETS; i++) bullets_[i].active = false;
   for (int i = 0; i < MAX_ENEMIES; i++) enemies_[i].active = false;
   for (int i = 0; i < MAX_SPARKS; i++) sparks_[i].active = false;
@@ -661,6 +665,7 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right,
     if (score_ > best_) {
       best_ = score_;
       newBest_ = true;
+      highscores::submit(highscores::Shooter, best_);
     }
   }
 
@@ -669,6 +674,6 @@ void update(uint32_t now, PetRenderer& r, bool left, bool right,
   draw(r, now, elapsed);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Shooter); }
 
 }  // namespace shooter

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "HighScores.h"
+
 namespace breakout {
 namespace {
 
@@ -271,6 +273,7 @@ void stepBall(float dt, uint32_t now) {
       if (lives_ <= 0) {
         phase_ = Phase::Over;
         overAt_ = now;
+        highscores::flush();
         return;
       }
       resetBall(now, 700);
@@ -358,12 +361,9 @@ void draw(PetRenderer& r) {
     r.drawText("GAME OVER", CX, y + 22, 2, C_ACCENT);
     snprintf(buf, sizeof(buf), "SCORE %lu", (unsigned long)score_);
     r.drawText(buf, CX, y + 50, 2, C_TEXT);
-    if (newBest_) {
-      r.drawText("NEW BEST!", CX, y + 70, 1, C_GOLD);
-    } else {
-      snprintf(buf, sizeof(buf), "BEST %lu", (unsigned long)best_);
-      r.drawText(buf, CX, y + 70, 1, C_GOLD);
-    }
+    snprintf(buf, sizeof(buf), newBest_ ? "NEW BEST %lu" : "HI %lu",
+             (unsigned long)best_);
+    r.drawText(buf, CX, y + 70, 1, C_GOLD);
     r.drawText("TAP TO RETRY", CX, y + 92, 1, C_TEXT);
   }
 }
@@ -371,7 +371,11 @@ void draw(PetRenderer& r) {
 }  // namespace
 
 void start(uint32_t now) {
-  if (score_ > best_) best_ = score_;
+  if (score_ > best_) {
+    best_ = score_;
+    highscores::submit(highscores::Breakout, best_);
+  }
+  best_ = highscores::get(highscores::Breakout);
   level_ = 1;
   score_ = 0;
   lives_ = 3;
@@ -423,11 +427,12 @@ void update(uint32_t now, PetRenderer& r, const arcade::Input& in) {
   if (score_ > best_) {
     best_ = score_;
     newBest_ = true;
+    highscores::submit(highscores::Breakout, best_);
   }
 
   draw(r);
 }
 
-uint32_t best() { return best_; }
+uint32_t best() { return highscores::get(highscores::Breakout); }
 
 }  // namespace breakout
