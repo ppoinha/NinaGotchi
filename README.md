@@ -29,8 +29,9 @@ animated procedural scenes.  No 3D rendering and no PSRAM are required.
   with advancing levels), Whack-a-Mole (tap the moles before the clock runs out),
   Shooter (a Galaga-style auto-firing space shooter), Simon Says (repeat the
   flashing sequence), Pinball (flippers, bumpers and three balls), Match Three
-  (swap gems for cascades) and Tower Stacker (drop blocks and trim the overhang).
-  Each game keeps a session best.
+  (swap gems for cascades) and Tower Stacker (drop blocks, chase gold blocks and
+  climb through four skylines).  Each game keeps a persistent high score in NVS,
+  shown on its card, on the game-over card and in the **HI** table on the menu.
 - **CYD-friendly rendering**: two 259x120 sprite strips instead of a 124 KB
   framebuffer, magenta-keyed sprites in LittleFS, one decoded expression frame
   cached in RAM.
@@ -116,9 +117,12 @@ pipeline and memory budget.
   - **Match 3** – tap a gem, then a neighbour, to swap them.  Lines of three or
     more clear and cascade; the board reshuffles when it runs out of moves.
   - **Tower** – tap to drop the sliding block.  The overhang is trimmed away, so
-    the tower narrows; a complete miss ends the run.
-  The **MENU** pill returns to the cards, and pressing **GAMES** again returns
-  to Nina.
+    the tower narrows; a complete miss ends the run.  Gold blocks add bonus
+    height, two perfect drops in a row widen the next block again, and the sky
+    changes every ten blocks.
+  The **MENU** pill returns to the cards, pressing **GAMES** again returns to
+  Nina, and the **HI** pill opens a table of all eight high scores.  Scores are
+  stored in NVS, so they survive a power cycle.
 - **Tap anywhere** – wake her from sleep.
 
 After 5 minutes without touch the pet falls asleep (closed eyes, Zzz).  While
@@ -131,6 +135,7 @@ src/
   main.cpp                  gameplay, layout, particles, touch
   Arcade.h/.cpp             game menu, shared MENU button, game switching
   ArcadeInput.h             playfield touch struct shared by the games
+  HighScores.h/.cpp         NVS-backed per-game high scores with a RAM cache
   RaceGame.h/.cpp           chase-view racing mini-game
   BreakoutGame.h/.cpp       brick breaker with advancing levels
   MoleGame.h/.cpp           whack-a-mole with touch hit tests

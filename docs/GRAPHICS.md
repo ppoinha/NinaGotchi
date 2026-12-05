@@ -192,7 +192,18 @@ The fifth sidebar button (little car icon, labelled `GAMES`) opens an arcade
 menu with eight cards in two columns.  The shell (`src/Arcade.cpp`) and all
 eight games use the same `PetRenderer` interface as the pet; there is no second
 renderer.  Cards are 120x42 with a 24 px icon, a size-2 title and a size-1
-subtitle showing the session best (or a short tagline before the first play).
+subtitle showing the persistent high score (or a short tagline before the first
+play).  The small **HI** pill at the top-left of the menu opens a `HI SCORES`
+table listing all eight bests; tapping anywhere returns to the cards.
+
+High scores are owned by `src/HighScores.cpp`, not by the individual games.
+`begin()` loads the values from the `Preferences` NVS namespace once, and every
+draw reads the RAM cache, so rendering never touches flash.  `submit()` updates
+the cache and marks the game dirty; `flush()` writes the dirty keys, and
+`tick(now)` flushes after four seconds without another submission.  Game-over
+paths also flush immediately, and the MENU pill flushes on the way back to the
+cards.  Match Three is endless, so its score is persisted by `tick()` and the
+MENU flush.  The default partition table has room for the NVS keys.
 
 - `clearScene()` fills the existing strips (or the panel in direct mode), so a
   game frame never allocates a framebuffer.
@@ -220,7 +231,7 @@ stay crisp at every distance.
   and checkpoint progress are on the HUD.
 - Traffic collisions scrub half the car's speed and puff smoke from the tyres,
   but no longer end the run.  Leaving the asphalt also bleeds speed.
-- The score is distance travelled in metres, so the arcade menu's `BEST` value
+- The score is distance travelled in metres, so the arcade menu's `HI` value
   is the furthest run.  A fresh tap after time-up retries.
 
 ### Breakout
@@ -235,7 +246,7 @@ stay crisp at every distance.
 - Level 1 starts with three full rows.  Later levels add rows, holes, a pyramid
   pattern, then shifting gaps, while ball speed rises from 170 to 260 px/s.
 - Clearing a wall awards a bonus and advances automatically after a short
-  overlay.  Three lives, score/best, and tap-to-retry after game over.
+  overlay.  Three lives, score/HI, and tap-to-retry after game over.
 
 ### Whack-a-Mole
 
@@ -246,7 +257,7 @@ stay crisp at every distance.
 - Spawn interval and hold time tighten as the 45-second round progresses.
 - Normal moles are worth 10, gold moles (about 1 in 7) are worth 30.
 - Hits show a starburst, crossed eyes and a floating score; the game-over card
-  shows the score and session best.
+  shows the score and persistent high score.
 
 ### Shooter
 
@@ -264,7 +275,7 @@ stay crisp at every distance.
   into an expanding eight-spoke ring with a shrinking core and falling debris.
 - Contact with an alien costs a life, spawns a shield-pip blink and starts a
   short invulnerability; aliens that fly past the bottom are harmless.  Three
-  lives, then a tap-to-retry card with the score, wave and session best.
+  lives, then a tap-to-retry card with the score, wave and persistent high score.
 - Every ship, tracer, star and spark is a PetRenderer primitive, so the art
   still costs no extra heap.
 
@@ -303,7 +314,7 @@ stay crisp at every distance.
 - The ball uses gravity plus 1/120 s substeps (capped at ten per frame) so it
   cannot tunnel through a flipper or wall at the 430 px/s speed cap.  A slow-ball
   nudge frees it if it settles on a tip.
-- Three balls, score/best on the HUD, and a tap-to-retry card after the drain.
+- Three balls, score/HI on the HUD, and a tap-to-retry card after the drain.
 
 ### Match Three
 
@@ -315,7 +326,7 @@ stay crisp at every distance.
   refills from the top.  Cascades score with a rising combo multiplier.
 - The opening board is generated without any pre-existing match, and a full
   `hasMove()` scan reshuffles it if no swap is available.  The game is endless;
-  the session best is the score reached.
+  the persistent high score is the best score reached.
 
 ### Tower Stacker
 
@@ -325,10 +336,21 @@ stay crisp at every distance.
   the stack grows.  Tapping drops it onto the block below.
 - The overlap becomes the new width, so an off-centre drop trims the overhang and
   narrows the tower.  A near-perfect drop keeps the full width and flashes
-  `PERFECT`.
+  `PERFECT`; after two perfect drops in a row the next sliding block is 3 px
+  wider, which gives the player a little room to rebuild.
+- About one block in seven is gold.  Landing it adds 5 bonus height on top of the
+  block count, and the block draws with a bright sparkle so it is distinct from
+  the yellow palette colour.  The HUD shows the accumulated `+n` bonus.
+- The scene climbs through four environments — night, sunset, neon and dawn —
+  switching every ten blocks.  Each environment supplies its own four-band sky,
+  moon or glowing sun, star colours and six-colour block palette.  Blocks keep
+  the palette of the environment they were placed in, while the newest block
+  uses the upcoming one.
 - The camera scrolls once the tower passes the middle of the screen, keeping the
   newest block around y=96.  A drop with less than 4 px of overlap ends the run.
-- Height is the score; the game-over card shows the height, best and retry.
+- Height plus gold bonus is the score; the game-over card shows the height, any
+  accumulated gold bonus, the persistent high score and retry.  The 64-block cap
+  also ends the run.
 
 Because the games reuse the two display strips and the pet frame cache, the
 memory budget above does not change.  They obey the same 50 ms frame pacer and
